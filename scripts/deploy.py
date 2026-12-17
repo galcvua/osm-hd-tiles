@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NAME = f"{os.environ.get('WORKER_PREFIX', '').strip()}-{CITY}"
 HOST = os.environ.get("TILE_DOMAIN", "").strip()
 PUBLIC = Path("public")
-TILE_COUNT = check_config()
+ASSET_COUNT = check_config()
 REFRESH_MONTHS = CONFIG.get("refresh_months", 1)
 
 
@@ -106,8 +106,8 @@ def tile_expiry(now):
 
 def prepare_assets(output):
     stats = json.loads((output / "statistics.json").read_text())
-    if stats["city"] != CITY or stats["tile_count"] != TILE_COUNT or stats["tile_size"] != SIZE:
-        raise ValueError(f"Deployment requires all {TILE_COUNT:,} validated retina tiles for {CITY}")
+    if stats["city"] != CITY or stats["asset_count"] != ASSET_COUNT or stats["tile_size"] != SIZE:
+        raise ValueError(f"Deployment requires all {ASSET_COUNT:,} validated retina PNGs for {CITY}")
     PUBLIC.mkdir()
     headers = (ROOT / "_headers").read_text().format(tile_expires=tile_expiry(datetime.now(timezone.utc)))
     (PUBLIC / "_headers").write_text(headers)
@@ -140,7 +140,7 @@ def publish():
         if attempt == 6:
             raise RuntimeError("Cloudflare has not activated the new version")
         time.sleep(5)
-    summary(f"Published {TILE_COUNT:,} retina PNGs. Verified routing and confirmed "
+    summary(f"Published {ASSET_COUNT:,} retina PNGs. Verified routing and confirmed "
             "the new version receives 100% of traffic.")
 
 

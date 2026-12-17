@@ -20,13 +20,13 @@ NORTH_WEST = CONFIG["north_west"]
 SOUTH_EAST = CONFIG["south_east"]
 LAND_POINT = CONFIG["land_point"]
 ZOOMS = range(CONFIG["min_zoom"], CONFIG["max_zoom"] + 1)
+SPRITE_MIN_ZOOM = CONFIG.get("sprite_min_zoom")
 MARGIN = CONFIG["margin"]
 MIN_ZOOM_MARGIN = CONFIG.get("min_zoom_margin", MARGIN)
 SEA_POINT = CONFIG.get("sea_point")
 MAX_FILES = 20_000
 HALF_WORLD = math.pi * 6378137
 SIZE = 512
-PNG_HEADER = b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", SIZE, SIZE)
 # PNG color type 3 is indexed. Mapnik can use fewer bits for small palettes.
 INDEXED_FORMATS = {bytes((depth, 3)) for depth in (1, 2, 4, 8)}
 SCALE = 2
@@ -52,10 +52,26 @@ def coverage(zoom):
     return bounds(zoom, MIN_ZOOM_MARGIN if zoom == ZOOMS.start else MARGIN)
 
 
-def full_tile_count():
+def span(zoom):
+    return 2 if SPRITE_MIN_ZOOM is not None and zoom >= SPRITE_MIN_ZOOM else 1
+
+
+def png_header(zoom):
+    pixels = SIZE * span(zoom)
+    return b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", pixels, pixels)
+
+
+def asset_bounds(zoom):
+    # A sprite at (x, y) contains XYZ tiles (2x, 2y) through (2x+1, 2y+1).
+    # Round out to whole sprites without extending the advertised tile coverage.
+    scale = span(zoom)
+    return tuple(value // scale for value in coverage(zoom))
+
+
+def asset_count():
     count = 0
     for zoom in ZOOMS:
-        left, top, right, bottom = coverage(zoom)
+        left, top, right, bottom = asset_bounds(zoom)
         count += (right - left + 1) * (bottom - top + 1)
     return count
 
@@ -67,6 +83,8 @@ def check_config():
         raise ValueError(f"Invalid bounds for {CITY}")
     if not ZOOMS or ZOOMS.start < 0 or ZOOMS.stop > 23 or not 0 <= MIN_ZOOM_MARGIN <= MARGIN:
         raise ValueError(f"Invalid zoom range or margin for {CITY}")
+    if SPRITE_MIN_ZOOM is not None and (type(SPRITE_MIN_ZOOM) is not int or SPRITE_MIN_ZOOM not in ZOOMS):
+        raise ValueError(f"Invalid sprite zoom for {CITY}")
     if not CONFIG.get("sources"):
         raise ValueError(f"Missing download sources for {CITY}")
     if CONFIG.get("refresh_months", 1) < 1:
@@ -75,17 +93,32 @@ def check_config():
     if not (south <= lat <= north and west <= lon <= east):
         raise ValueError(f"Land point outside {CITY}")
     # A coastal tile may only be present in the lowest zoom's margin.
-    if SEA_POINT and xyz(SEA_POINT, ZOOMS.start) not in coordinates(ZOOMS.start):
-        raise ValueError(f"Sea point outside rendered tiles for {CITY}")
-    count = full_tile_count()
+    if SEA_POINT:
+        x, y = xyz(SEA_POINT, ZOOMS.start)
+        left, top, right, bottom = coverage(ZOOMS.start)
+        if not (left <= x <= right and top <= y <= bottom):
+            raise ValueError(f"Sea point outside rendered tiles for {CITY}")
+    count = asset_count()
     if count > MAX_FILES:
-        raise ValueError(f"{CITY} requires {count:,} tiles. Reduce coverage to at most {MAX_FILES:,}.")
+        raise ValueError(f"{CITY} requires {count:,} PNGs. Reduce coverage to at most {MAX_FILES:,}.")
     return count
 
 
-def coordinates(zoom):
-    left, top, right, bottom = coverage(zoom)
+def asset_coordinates(zoom):
+    left, top, right, bottom = asset_bounds(zoom)
     return [(x, y) for x in range(left, right + 1) for y in range(top, bottom + 1)]
+
+
+def metatiles(zoom):
+    # Mapnik always renders BLOCK x BLOCK logical tiles at the requested zoom.
+    # Sprite boundaries align with the metatile grid, including at city edges.
+    scale = span(zoom)
+    groups = defaultdict(list)
+    for x, y in asset_coordinates(zoom):
+        left = x * scale // BLOCK * BLOCK
+        top = y * scale // BLOCK * BLOCK
+        groups[left, top].append((x, y))
+    return groups
 
 
 def extent(zoom, x, y, columns=BLOCK, rows=BLOCK):
@@ -155,22 +188,25 @@ def render(output):
     mapnik.load_map_from_string(canvas, load_style(), False, str(Path.cwd()))
     started = time.monotonic()
     for z in ZOOMS:
-        sample = xyz(LAND_POINT, z)
-        groups = defaultdict(list)
-        for x, y in coordinates(z):
-            groups[x - x % BLOCK, y - y % BLOCK].append((x, y))
+        sample_x, sample_y = xyz(LAND_POINT, z)
+        scale = span(z)
+        pixels = scale * SIZE
+        groups = metatiles(z)
         print(f"z{z} — rendering {len(groups)} metatiles", flush=True)
-        for (left, top), tiles in groups.items():
+        for (left, top), assets in groups.items():
             canvas.zoom_to_box(mapnik.Box2d(*extent(z, left, top)))
             image = mapnik.Image(side, side)
             mapnik.render(canvas, image, SCALE)
-            for x, y in tiles:
+            if left <= sample_x < left + BLOCK and top <= sample_y < top + BLOCK:
+                sample = image.view(BUFFER + (sample_x - left) * SIZE, BUFFER + (sample_y - top) * SIZE, SIZE, SIZE)
+                if sample.is_solid():
+                    raise ValueError(f"Blank tile at {LAND_POINT} at z{z}")
+            for x, y in assets:
                 path = output / "tiles" / str(z) / str(x) / f"{y}.png"
                 path.parent.mkdir(parents=True, exist_ok=True)
-                tile = image.view(BUFFER + (x - left) * SIZE, BUFFER + (y - top) * SIZE, SIZE, SIZE)
-                if (x, y) == sample and tile.is_solid():
-                    raise ValueError(f"Blank tile at {LAND_POINT} at z{z}")
-                tile.save(str(path), "png8")
+                dx = BUFFER + (x * scale - left) * SIZE
+                dy = BUFFER + (y * scale - top) * SIZE
+                image.view(dx, dy, pixels, pixels).save(str(path), "png8")
 
     # The container cgroup includes both the import and PostgreSQL during rendering.
     peak = Path("/sys/fs/cgroup/memory.peak")
@@ -192,18 +228,21 @@ def package(output):
     counts = {}
     total = 0
     for z in ZOOMS:
-        tiles = coordinates(z)
-        counts[z] = len(tiles)
-        for x, y in tiles:
+        assets = asset_coordinates(z)
+        counts[z] = len(assets)
+        header = png_header(z)
+        pixels = SIZE * span(z)
+        for x, y in assets:
             path = root / str(z) / str(x) / f"{y}.png"
             with path.open("rb") as stream:
-                if stream.read(len(PNG_HEADER)) != PNG_HEADER or stream.read(2) not in INDEXED_FORMATS:
-                    raise ValueError(f"Expected an indexed {SIZE}x{SIZE} PNG at {path}")
+                if stream.read(len(header)) != header or stream.read(2) not in INDEXED_FORMATS:
+                    raise ValueError(f"Expected an indexed {pixels}x{pixels} PNG at {path}")
             total += path.stat().st_size
     count = sum(counts.values())
     if sum(1 for _ in root.rglob("*.png")) != count:
         raise ValueError("Unexpected tiles in output")
-    stats.update(tile_size=SIZE, tile_count=count, tiles_by_zoom=counts,
+    stats.update(tile_size=SIZE, asset_count=count, assets_by_zoom=counts,
+                 pixels_per_side_by_zoom={z: SIZE * span(z) for z in ZOOMS},
                  total_png_bytes=total, average_png_bytes=round(total / count))
     (output / "statistics.json").write_text(json.dumps(stats, indent=2) + "\n")
     metrics.unlink()
@@ -219,7 +258,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     count = check_config()
     if args.action == "plan":
-        print(f"{CITY} · {count:,} tiles at z{ZOOMS.start}–{ZOOMS.stop - 1}")
+        print(f"{CITY} · {count:,} PNGs at z{ZOOMS.start}–{ZOOMS.stop - 1}")
         with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
             print("bbox=" + ",".join(map(str, extract_bbox())), file=stream)
             print(f"coastal={str(bool(SEA_POINT)).lower()}", file=stream)

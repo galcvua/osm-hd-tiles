@@ -7,6 +7,7 @@
   "south_east": [46.300, 30.860],
   "min_zoom": 11,
   "max_zoom": 16,
+  "sprite_min_zoom": 16,
   "margin": 1,
   "sea_point": [46.45, 30.81],
   "land_point": [46.4855, 30.7411]
