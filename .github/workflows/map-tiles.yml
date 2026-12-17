@@ -9,7 +9,7 @@ on:
       city:
         description: City
         type: choice
-        options: [kharkiv, odesa, chisinau]
+        options: [kharkiv, odesa, chisinau, lviv]
         required: true
         default: kharkiv
       mode:
@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        city: ${{ fromJSON(github.event_name == 'schedule' && '["kharkiv","odesa","chisinau"]' || format('["{0}"]', inputs.city)) }}
+        city: ${{ fromJSON(github.event_name == 'schedule' && '["kharkiv","odesa","chisinau","lviv"]' || format('["{0}"]', inputs.city)) }}
     concurrency:
       group: ${{ matrix.city }}-tiles-${{ inputs.mode || 'deploy' }}
       cancel-in-progress: false

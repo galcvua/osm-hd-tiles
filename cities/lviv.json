@@ -1,0 +1,14 @@
+{
+  "sources": [
+    "https://download.openstreetmap.fr/extracts/europe/ukraine/lviv_oblast-latest.osm.pbf",
+    "https://download.geofabrik.de/europe/ukraine/ukraine-latest.osm.pbf"
+  ],
+  "north_west": [50.00, 23.75],
+  "south_east": [49.67, 24.30],
+  "min_zoom": 10,
+  "max_zoom": 17,
+  "sprite_min_zoom": 16,
+  "min_zoom_margin": 0,
+  "margin": 1,
+  "land_point": [49.841952, 24.031592]
+}
