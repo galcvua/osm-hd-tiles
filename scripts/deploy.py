@@ -1,0 +1,160 @@
+"""Publish a complete retina tileset to the standalone Worker's custom domain."""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import time
+from datetime import datetime, timezone
+from email.utils import format_datetime
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from tiles import CITY, CONFIG, SIZE, check_config
+
+ROOT = Path(__file__).resolve().parents[1]
+NAME = f"{os.environ.get('WORKER_PREFIX', '').strip()}-{CITY}"
+HOST = os.environ.get("TILE_DOMAIN", "").strip()
+PUBLIC = Path("public")
+TILE_COUNT = check_config()
+REFRESH_MONTHS = CONFIG.get("refresh_months", 1)
+
+
+def summary(message):
+    print(message, flush=True)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
+        print(message, file=stream)
+
+
+def cloudflare(path):
+    account = os.environ["CLOUDFLARE_ACCOUNT_ID"]
+    token = os.environ["CLOUDFLARE_API_TOKEN"]
+    request = Request(f"https://api.cloudflare.com/client/v4/accounts/{account}/workers/{path}",
+                      headers={"Authorization": f"Bearer {token}"})
+    with urlopen(request, timeout=30) as response:
+        return json.load(response)["result"]
+
+
+def active_version():
+    # Cloudflare lists the current deployment first, even after a rollback.
+    deployments = cloudflare(f"scripts/{NAME}/deployments")["deployments"]
+    versions = deployments[0]["versions"] if deployments else []
+    if len(versions) != 1 or versions[0]["percentage"] != 100:
+        raise RuntimeError("Expected one version serving 100% of traffic")
+    return versions[0]["version_id"]
+
+
+def custom_domain():
+    for domain in cloudflare(f"domains?hostname={HOST}"):
+        if domain["hostname"] == HOST:
+            if domain["service"] != NAME:
+                raise RuntimeError("Custom domain belongs to a different Worker")
+            return domain
+    return None
+
+
+def check_routes(domain):
+    if not domain or not domain["enabled"] or domain["previews_enabled"]:
+        raise RuntimeError("Expected the custom domain to serve production traffic only")
+    settings = cloudflare(f"scripts/{NAME}/subdomain")
+    if settings["enabled"] or settings["previews_enabled"]:
+        raise RuntimeError("Disable workers.dev and Version URLs in Domains & Routes")
+
+
+def renewal_month(created):
+    # A manual deployment also starts a fresh interval.
+    year, month = divmod(created.month - 1 + REFRESH_MONTHS, 12)
+    return datetime(created.year + year, month + 1, 1, tzinfo=timezone.utc)
+
+
+def current_version(version):
+    # A rollback creates a new deployment but reuses the older version.
+    metadata = cloudflare(f"scripts/{NAME}/versions/{version}")["metadata"]
+    created = datetime.fromisoformat(metadata["created_on"]).astimezone(timezone.utc)
+    return datetime.now(timezone.utc) < renewal_month(created)
+
+
+def plan():
+    verify_only = os.environ.get("VERIFY_ONLY") == "true"
+    domain = custom_domain()
+    action = "deploy"
+    try:
+        version = active_version()
+    except HTTPError as error:
+        # Only a new Worker can claim a previously unused hostname.
+        if error.code != 404 or domain or verify_only:
+            raise
+    else:
+        if not domain:
+            raise RuntimeError("The Worker is missing its custom domain")
+        if verify_only or (os.environ["GITHUB_EVENT_NAME"] == "schedule" and current_version(version)):
+            check_routes(domain)
+            summary("Verified active version and routing. Public previews and workers.dev are off.")
+            action = "skip"
+
+    summary(f"Cloudflare tile deployment — {action}")
+    with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+        print(f"action={action}", file=stream)
+
+
+def tile_expiry(now):
+    # Leave the old tiles fresh through the last retry on the 4th (UTC).
+    return format_datetime(renewal_month(now).replace(day=5), usegmt=True)
+
+
+def prepare_assets(output):
+    stats = json.loads((output / "statistics.json").read_text())
+    if stats["city"] != CITY or stats["tile_count"] != TILE_COUNT or stats["tile_size"] != SIZE:
+        raise ValueError(f"Deployment requires all {TILE_COUNT:,} validated retina tiles for {CITY}")
+    PUBLIC.mkdir()
+    headers = (ROOT / "_headers").read_text().format(tile_expires=tile_expiry(datetime.now(timezone.utc)))
+    (PUBLIC / "_headers").write_text(headers)
+    shutil.move(output / "tiles", PUBLIC / "tiles")
+
+
+def publish():
+    prepare_assets(Path(os.environ["OUTPUT"]))
+    runner = Path(os.environ["RUNNER_TEMP"])
+    wrangler = runner / "cloudflare/node_modules/.bin/wrangler"
+    log = runner / "wrangler-upload.ndjson"
+    config = json.loads((ROOT / "wrangler.template.json").read_text())
+    config["name"] = NAME
+    config["routes"][0]["pattern"] = HOST
+    config["assets"]["directory"] = str(PUBLIC.resolve())
+    config_path = runner / "wrangler.json"
+    config_path.write_text(json.dumps(config))
+    # Wrangler prints the custom domain and account details in its output.
+    subprocess.run([wrangler, "deploy", "--config", config_path], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   env={**os.environ, "WRANGLER_OUTPUT_FILE_PATH": str(log), "WRANGLER_SEND_METRICS": "false"})
+    check_routes(custom_domain())
+    records = (json.loads(line) for line in log.read_text().splitlines())
+    upload, = (record for record in records if record["type"] == "deploy"
+               and record["worker_name"] == NAME)
+    version = upload["version_id"]
+    for attempt in range(7):
+        if active_version() == version:
+            break
+        if attempt == 6:
+            raise RuntimeError("Cloudflare has not activated the new version")
+        time.sleep(5)
+    summary(f"Published {TILE_COUNT:,} retina PNGs. Verified routing and confirmed "
+            "the new version receives 100% of traffic.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=["plan", "publish"])
+    command = parser.parse_args().command
+    for key in ("CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "TILE_DOMAIN", "WORKER_PREFIX"):
+        if not os.environ.get(key, "").strip():
+            raise SystemExit(f"Missing production secret for {key}")
+    try:
+        if command == "plan":
+            plan()
+        else:
+            publish()
+    except HTTPError as error:
+        raise SystemExit(f"Cloudflare API returned HTTP {error.code}") from None

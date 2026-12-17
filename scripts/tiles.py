@@ -1,0 +1,230 @@
+"""Render indexed PNG tiles with Mapnik and validate the tileset on the runner."""
+
+import argparse
+import json
+import math
+import os
+import re
+import struct
+import subprocess
+import time
+import xml.etree.ElementTree as ET
+from collections import defaultdict
+from pathlib import Path
+
+CITY = os.environ["CITY"]
+if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", CITY):
+    raise ValueError("Invalid city slug")
+CONFIG = json.loads((Path(__file__).resolve().parents[1] / "cities" / f"{CITY}.json").read_text())
+NORTH_WEST = CONFIG["north_west"]
+SOUTH_EAST = CONFIG["south_east"]
+LAND_POINT = CONFIG["land_point"]
+ZOOMS = range(CONFIG["min_zoom"], CONFIG["max_zoom"] + 1)
+MARGIN = CONFIG["margin"]
+MIN_ZOOM_MARGIN = CONFIG.get("min_zoom_margin", MARGIN)
+SEA_POINT = CONFIG.get("sea_point")
+MAX_FILES = 20_000
+HALF_WORLD = math.pi * 6378137
+SIZE = 512
+PNG_HEADER = b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", SIZE, SIZE)
+# PNG color type 3 is indexed. Mapnik can use fewer bits for small palettes.
+INDEXED_FORMATS = {bytes((depth, 3)) for depth in (1, 2, 4, 8)}
+SCALE = 2
+BLOCK = 4
+BUFFER = 256
+
+
+def xyz(point, zoom):
+    lat, lon = point
+    n = 2 ** zoom
+    return (math.floor(n * (lon + 180) / 360),
+            math.floor(n * (1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2))
+
+
+def bounds(zoom, margin):
+    left, top = xyz(NORTH_WEST, zoom)
+    right, bottom = xyz(SOUTH_EAST, zoom)
+    return left - margin, top - margin, right + margin, bottom + margin
+
+
+def coverage(zoom):
+    """Inclusive XYZ bounds with the configured tile margin."""
+    return bounds(zoom, MIN_ZOOM_MARGIN if zoom == ZOOMS.start else MARGIN)
+
+
+def full_tile_count():
+    count = 0
+    for zoom in ZOOMS:
+        left, top, right, bottom = coverage(zoom)
+        count += (right - left + 1) * (bottom - top + 1)
+    return count
+
+
+def check_config():
+    north, west = NORTH_WEST
+    south, east = SOUTH_EAST
+    if not (-85.05 <= south < north <= 85.05 and -180 <= west < east <= 180):
+        raise ValueError(f"Invalid bounds for {CITY}")
+    if not ZOOMS or ZOOMS.start < 0 or ZOOMS.stop > 23 or not 0 <= MIN_ZOOM_MARGIN <= MARGIN:
+        raise ValueError(f"Invalid zoom range or margin for {CITY}")
+    if not CONFIG.get("sources"):
+        raise ValueError(f"Missing download sources for {CITY}")
+    if CONFIG.get("refresh_months", 1) < 1:
+        raise ValueError(f"Invalid refresh interval for {CITY}")
+    lat, lon = LAND_POINT
+    if not (south <= lat <= north and west <= lon <= east):
+        raise ValueError(f"Land point outside {CITY}")
+    # A coastal tile may only be present in the lowest zoom's margin.
+    if SEA_POINT and xyz(SEA_POINT, ZOOMS.start) not in coordinates(ZOOMS.start):
+        raise ValueError(f"Sea point outside rendered tiles for {CITY}")
+    count = full_tile_count()
+    if count > MAX_FILES:
+        raise ValueError(f"{CITY} requires {count:,} tiles. Reduce coverage to at most {MAX_FILES:,}.")
+    return count
+
+
+def coordinates(zoom):
+    left, top, right, bottom = coverage(zoom)
+    return [(x, y) for x in range(left, right + 1) for y in range(top, bottom + 1)]
+
+
+def extent(zoom, x, y, columns=BLOCK, rows=BLOCK):
+    # EPSG:3857. The buffer lets symbols outside a metatile cross its edges.
+    width = 2 * HALF_WORLD / 2 ** zoom
+    margin = width * BUFFER / SIZE
+    west, north = x * width - HALF_WORLD, HALF_WORLD - y * width
+    return west - margin, north - rows * width - margin, west + columns * width + margin, north + margin
+
+
+def extract_extent():
+    # The lowest zoom includes the largest border and Mapnik buffer.
+    left, top, right, bottom = bounds(ZOOMS.start, MARGIN)
+    return extent(ZOOMS.start, left, top, right - left + 1, bottom - top + 1)
+
+
+def extract_bbox():
+    west, south, east, north = extract_extent()
+
+    def latitude(y):
+        return math.degrees(math.atan(math.sinh(y * math.pi / HALF_WORLD)))
+
+    return west * 180 / HALF_WORLD, latitude(south), east * 180 / HALF_WORLD, latitude(north)
+
+
+def import_ocean():
+    # Carto expects Web Mercator polygons in the PostGIS column water_polygons.way.
+    subprocess.run([
+        "ogr2ogr", "-f", "PostgreSQL", "PG:dbname=gis", "/coast/water_polygons.shp",
+        "-spat", *map(str, extract_extent()), "-a_srs", "EPSG:3857", "-nlt", "PROMOTE_TO_MULTI",
+        "-nln", "water_polygons", "-lco", "GEOMETRY_NAME=way",
+    ], check=True)
+    lat, lon = map(float, SEA_POINT)
+    check = ("SELECT EXISTS (SELECT FROM water_polygons WHERE ST_Intersects(way, "
+             f"ST_Transform(ST_SetSRID(ST_Point({lon}, {lat}), 4326), 3857)))")
+    result = subprocess.check_output(["psql", "-XAt", "-d", "gis", "-c", check], text=True)
+    if result.strip() != "t":
+        raise ValueError(f"Missing ocean coverage at {SEA_POINT} for {CITY}")
+
+
+def load_style():
+    style = ET.parse("mapnik.xml").getroot()
+    skipped = {"icesheet-poly", "icesheet-outlines", "necountries"}
+    if SEA_POINT:
+        # Use the same detailed polygons for Carto's low-zoom ocean layer.
+        if style.find("Layer[@name='ocean']") is None:
+            raise ValueError("Missing Carto ocean layer")
+        for table in style.findall("Layer[@name='ocean-lz']/Datasource/Parameter[@name='table']"):
+            table.text = table.text.replace("simplified_water_polygons", "water_polygons")
+    else:
+        skipped.update({"ocean-lz", "ocean"})
+    for layer in style.findall("Layer"):
+        if layer.get("name") in skipped:
+            style.remove(layer)
+    return ET.tostring(style, encoding="unicode")
+
+
+def render(output):
+    import mapnik
+
+    if SEA_POINT:
+        import_ocean()
+
+    side = BLOCK * SIZE + 2 * BUFFER
+    mapnik.register_fonts("/usr/share/fonts")
+    canvas = mapnik.Map(side, side)
+    mapnik.load_map_from_string(canvas, load_style(), False, str(Path.cwd()))
+    started = time.monotonic()
+    for z in ZOOMS:
+        sample = xyz(LAND_POINT, z)
+        groups = defaultdict(list)
+        for x, y in coordinates(z):
+            groups[x - x % BLOCK, y - y % BLOCK].append((x, y))
+        print(f"z{z} — rendering {len(groups)} metatiles", flush=True)
+        for (left, top), tiles in groups.items():
+            canvas.zoom_to_box(mapnik.Box2d(*extent(z, left, top)))
+            image = mapnik.Image(side, side)
+            mapnik.render(canvas, image, SCALE)
+            for x, y in tiles:
+                path = output / "tiles" / str(z) / str(x) / f"{y}.png"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tile = image.view(BUFFER + (x - left) * SIZE, BUFFER + (y - top) * SIZE, SIZE, SIZE)
+                if (x, y) == sample and tile.is_solid():
+                    raise ValueError(f"Blank tile at {LAND_POINT} at z{z}")
+                tile.save(str(path), "png8")
+
+    # The container cgroup includes both the import and PostgreSQL during rendering.
+    peak = Path("/sys/fs/cgroup/memory.peak")
+    path = output / "tiles" / "render.json"
+    metrics = {
+        "city": CITY,
+        "render_seconds": round(time.monotonic() - started, 2),
+        "container_peak_memory_bytes": int(peak.read_text()) if peak.exists() else None,
+    }
+    path.write_text(json.dumps(metrics))
+
+
+def package(output):
+    root = output / "tiles"
+    metrics = root / "render.json"
+    stats = json.loads(metrics.read_text())
+    if stats["city"] != CITY:
+        raise ValueError(f"Expected rendered tiles for {CITY}")
+    counts = {}
+    total = 0
+    for z in ZOOMS:
+        tiles = coordinates(z)
+        counts[z] = len(tiles)
+        for x, y in tiles:
+            path = root / str(z) / str(x) / f"{y}.png"
+            with path.open("rb") as stream:
+                if stream.read(len(PNG_HEADER)) != PNG_HEADER or stream.read(2) not in INDEXED_FORMATS:
+                    raise ValueError(f"Expected an indexed {SIZE}x{SIZE} PNG at {path}")
+            total += path.stat().st_size
+    count = sum(counts.values())
+    if sum(1 for _ in root.rglob("*.png")) != count:
+        raise ValueError("Unexpected tiles in output")
+    stats.update(tile_size=SIZE, tile_count=count, tiles_by_zoom=counts,
+                 total_png_bytes=total, average_png_bytes=round(total / count))
+    (output / "statistics.json").write_text(json.dumps(stats, indent=2) + "\n")
+    metrics.unlink()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("plan")
+    for action in ("render", "package"):
+        command = commands.add_parser(action)
+        command.add_argument("output", type=Path)
+    args = parser.parse_args()
+    count = check_config()
+    if args.action == "plan":
+        print(f"{CITY} · {count:,} tiles at z{ZOOMS.start}–{ZOOMS.stop - 1}")
+        with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+            print("bbox=" + ",".join(map(str, extract_bbox())), file=stream)
+            print(f"coastal={str(bool(SEA_POINT)).lower()}", file=stream)
+            print("domain_secret=TILE_DOMAIN_" + CITY.upper().replace("-", "_"), file=stream)
+    elif args.action == "render":
+        render(args.output)
+    else:
+        package(args.output)

@@ -1,0 +1,129 @@
+name: Map tiles
+
+on:
+  schedule:
+    # UTC. The last two days cover a missed or failed monthly deployment.
+    - cron: '37 3 2-4 * *'
+  workflow_dispatch:
+    inputs:
+      city:
+        description: City
+        type: choice
+        options: [kharkiv, odesa, chisinau]
+        required: true
+        default: kharkiv
+      mode:
+        description: Validate a full build, deploy, or verify the active version
+        type: choice
+        options: [full, deploy, verify]
+        required: true
+        default: full
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    name: ${{ matrix.city }} · ${{ inputs.mode || 'deploy' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        city: ${{ fromJSON(github.event_name == 'schedule' && '["kharkiv","odesa","chisinau"]' || format('["{0}"]', inputs.city)) }}
+    concurrency:
+      group: ${{ matrix.city }}-tiles-${{ inputs.mode || 'deploy' }}
+      cancel-in-progress: false
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      CITY: ${{ matrix.city }}
+      OUTPUT: ${{ github.workspace }}/${{ matrix.city }}-tiles
+      IMAGE: overv/openstreetmap-tile-server@sha256:b6a79da39b6d0758368f7c62d22e49dd3ec59e78b194a5ef9dee2723b1f3fa79
+    defaults:
+      run:
+        shell: bash
+        working-directory: scripts
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Test renderer
+        run: python3 -m unittest
+
+      - name: Check tile coverage and asset count
+        id: coverage
+        run: python3 tiles.py plan
+
+      - name: Check the standalone Worker
+        id: plan
+        timeout-minutes: 3
+        if: github.event_name == 'schedule' || inputs.mode == 'deploy' || inputs.mode == 'verify'
+        env:
+          VERIFY_ONLY: ${{ inputs.mode == 'verify' }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WORKER_PREFIX: ${{ secrets.WORKER_PREFIX }}
+          TILE_DOMAIN: ${{ secrets[steps.coverage.outputs.domain_secret] }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: python3 deploy.py plan
+
+      - name: Prepare map tools
+        if: steps.plan.outputs.action != 'skip'
+        run: |
+          sudo apt-get update
+          tools=(osmium-tool pngcheck jq unzip)
+          if [[ "${{ steps.coverage.outputs.coastal }}" == true ]]; then tools+=(gdal-bin); fi
+          sudo apt-get install -y --no-install-recommends "${tools[@]}"
+          mkdir -p "$OUTPUT"
+
+      - name: Download and extract OpenStreetMap data
+        if: steps.plan.outputs.action != 'skip'
+        env:
+          BBOX: ${{ steps.coverage.outputs.bbox }}
+          COASTAL: ${{ steps.coverage.outputs.coastal }}
+        run: bash download.sh
+
+      - name: Import map data and render retina tiles
+        if: steps.plan.outputs.action != 'skip'
+        run: |
+          docker run --rm --network none --env CITY \
+            --shm-size=512m --entrypoint bash \
+            --hostname osm-tiles --add-host osm-tiles:127.0.0.1 \
+            -v "$RUNNER_TEMP/region.osm.pbf:/data/region.osm.pbf:ro" \
+            -v "$RUNNER_TEMP/coast:/coast:ro" \
+            -v "$PWD:/job/scripts:ro" \
+            -v "$GITHUB_WORKSPACE/cities:/job/cities:ro" \
+            -v "$OUTPUT:/output" \
+            "$IMAGE" /job/scripts/render.sh "$(id -u):$(id -g)"
+
+      - name: Verify PNG8 tiles
+        if: steps.plan.outputs.action != 'skip'
+        run: |
+          find "$OUTPUT/tiles" -name '*.png' -print0 | xargs -0 pngcheck -q
+          python3 tiles.py package "$OUTPUT"
+          {
+            echo '```json'
+            cat "$OUTPUT/statistics.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-node@v6
+        if: steps.plan.outputs.action == 'deploy'
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install Wrangler on the runner
+        if: steps.plan.outputs.action == 'deploy'
+        run: npm install --prefix "$RUNNER_TEMP/cloudflare" --no-audit --no-fund wrangler@4.174.0
+
+      - name: Publish verified retina tiles
+        timeout-minutes: 10
+        if: steps.plan.outputs.action == 'deploy'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WORKER_PREFIX: ${{ secrets.WORKER_PREFIX }}
+          TILE_DOMAIN: ${{ secrets[steps.coverage.outputs.domain_secret] }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: python3 deploy.py publish

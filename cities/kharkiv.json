@@ -1,0 +1,12 @@
+{
+  "sources": [
+    "https://download.openstreetmap.fr/extracts/europe/ukraine/kharkiv_oblast-latest.osm.pbf",
+    "https://download.geofabrik.de/europe/ukraine/ukraine-latest.osm.pbf"
+  ],
+  "north_west": [50.09856, 36.114807],
+  "south_east": [49.849495, 36.449890],
+  "min_zoom": 11,
+  "max_zoom": 16,
+  "margin": 1,
+  "land_point": [50.00268, 36.22471]
+}

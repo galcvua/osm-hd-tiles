@@ -1,0 +1,12 @@
+{
+  "sources": [
+    "https://download.geofabrik.de/europe/moldova-latest.osm.pbf"
+  ],
+  "north_west": [47.12, 28.62],
+  "south_east": [46.90, 29.02],
+  "min_zoom": 10,
+  "max_zoom": 16,
+  "min_zoom_margin": 0,
+  "margin": 1,
+  "land_point": [47.0105, 28.8638]
+}

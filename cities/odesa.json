@@ -1,0 +1,13 @@
+{
+  "sources": [
+    "https://download.openstreetmap.fr/extracts/europe/ukraine/odessa_oblast-latest.osm.pbf",
+    "https://download.geofabrik.de/europe/ukraine/ukraine-latest.osm.pbf"
+  ],
+  "north_west": [46.620, 30.580],
+  "south_east": [46.300, 30.860],
+  "min_zoom": 11,
+  "max_zoom": 16,
+  "margin": 1,
+  "sea_point": [46.45, 30.81],
+  "land_point": [46.4855, 30.7411]
+}
