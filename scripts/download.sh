@@ -6,8 +6,16 @@ compact_file="$RUNNER_TEMP/compact.osm.pbf"
 config="$(dirname "$0")/../cities/$CITY.json"
 
 download() {
-    curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 \
-        --max-time 600 --retry-max-time 180 --remove-on-error -o "$2" "$1"
+    local url=$1 target=$2 start=$SECONDS
+    # Different providers publish different snapshots. Never resume a previous source.
+    rm -f -- "$target" "$target.aria2" || return 1
+    echo "Downloading $url"
+    timeout 1800 aria2c --no-conf --dir="${target%/*}" --out="${target##*/}" \
+        --split=4 --max-connection-per-server=4 --min-split-size=8M \
+        --auto-file-renaming=false --file-allocation=none --connect-timeout=15 \
+        --timeout=60 --max-tries=4 --retry-wait=5 --summary-interval=30 \
+        --show-console-readout=false --enable-color=false "$url" || return 1
+    echo "Downloaded ${target##*/} in $((SECONDS - start))s"
 }
 
 extract_region() {
@@ -20,7 +28,6 @@ extract_region() {
 
 download_region() {
     while read -r url; do
-        echo "Downloading $url"
         if download "$url" "$source_file" && extract_region; then
             echo "Map data from $url" >> "$GITHUB_STEP_SUMMARY"
             return 0

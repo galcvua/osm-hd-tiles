@@ -1,6 +1,7 @@
 {
   "sources": [
-    "https://download.geofabrik.de/europe/moldova-latest.osm.pbf"
+    "https://download.geofabrik.de/europe/moldova/moldova-latest.osm.pbf",
+    "https://data.bbbike.org/osm/pbf/region/europe/moldova.osm.pbf"
   ],
   "north_west": [47.12, 28.62],
   "south_east": [46.90, 29.02],
