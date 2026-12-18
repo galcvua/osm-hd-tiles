@@ -1,4 +1,5 @@
 {
+  "zone": "international",
   "sources": [
     "https://download.geofabrik.de/europe/moldova/moldova-latest.osm.pbf",
     "https://data.bbbike.org/osm/pbf/region/europe/moldova.osm.pbf"

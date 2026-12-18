@@ -1,0 +1,18 @@
+{
+  "zone": "international",
+  "sources": [
+    "https://download.geofabrik.de/europe/romania/romania-latest.osm.pbf",
+    "https://data.bbbike.org/osm/pbf/region/europe/romania.osm.pbf"
+  ],
+  "neighbor_sources": [
+    "https://download.geofabrik.de/europe/moldova/moldova-latest.osm.pbf",
+    "https://data.bbbike.org/osm/pbf/region/europe/moldova.osm.pbf"
+  ],
+  "north_west": [47.32, 27.4],
+  "south_east": [47.02, 27.85],
+  "min_zoom": 11,
+  "max_zoom": 17,
+  "sprite_min_zoom": 16,
+  "margin": 1,
+  "land_point": [47.1585, 27.6014]
+}

@@ -7,30 +7,25 @@ on:
   workflow_dispatch:
     inputs:
       city:
-        description: City
+        description: City to deploy
         type: choice
-        options: [kharkiv, odesa, chisinau, lviv]
+        options: [kharkiv, odesa, chisinau, lviv, iasi, balti, prague, bucharest, tallinn]
         required: true
         default: kharkiv
-      mode:
-        description: Validate a full build, deploy, or verify the active version
-        type: choice
-        options: [full, deploy, verify]
-        required: true
-        default: full
 
 permissions:
   contents: read
 
 jobs:
   render:
-    name: ${{ matrix.city }} · ${{ inputs.mode || 'deploy' }}
+    name: Deploy ${{ matrix.city }}
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
-        city: ${{ fromJSON(github.event_name == 'schedule' && '["kharkiv","odesa","chisinau","lviv"]' || format('["{0}"]', inputs.city)) }}
+        city: ${{ fromJSON(github.event_name == 'schedule' && '["kharkiv","odesa","chisinau","lviv","iasi","balti","prague","bucharest","tallinn"]' || format('["{0}"]', inputs.city)) }}
     concurrency:
-      group: ${{ matrix.city }}-tiles-${{ inputs.mode || 'deploy' }}
+      group: ${{ matrix.city }}-tiles-deploy
       cancel-in-progress: false
     if: github.ref == 'refs/heads/main'
     environment: production
@@ -59,33 +54,41 @@ jobs:
       - name: Check the standalone Worker
         id: plan
         timeout-minutes: 3
-        if: github.event_name == 'schedule' || inputs.mode == 'deploy' || inputs.mode == 'verify'
         env:
-          VERIFY_ONLY: ${{ inputs.mode == 'verify' }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           WORKER_PREFIX: ${{ secrets.WORKER_PREFIX }}
-          TILE_DOMAIN: ${{ secrets[steps.coverage.outputs.domain_secret] }}
+          TILE_ZONE: ${{ secrets[steps.coverage.outputs.zone_secret] }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: python3 deploy.py plan
 
+      - name: Free disk space for the map import
+        if: steps.plan.outputs.action == 'deploy' && runner.environment == 'github-hosted'
+        run: |
+          echo "Disk space before cleanup"
+          df -h /
+          sudo rm -rf -- /usr/local/lib/android/sdk /usr/local/.ghcup /usr/share/dotnet /usr/share/swift
+          echo "Disk space after cleanup"
+          df -h /
+
       - name: Prepare map tools
-        if: steps.plan.outputs.action != 'skip'
+        if: steps.plan.outputs.action == 'deploy'
         run: |
           sudo apt-get update
           tools=(aria2 osmium-tool pngcheck jq unzip)
           if [[ "${{ steps.coverage.outputs.coastal }}" == true ]]; then tools+=(gdal-bin); fi
           sudo apt-get install -y --no-install-recommends "${tools[@]}"
+          sudo apt-get clean
           mkdir -p "$OUTPUT"
 
       - name: Download and extract OpenStreetMap data
-        if: steps.plan.outputs.action != 'skip'
+        if: steps.plan.outputs.action == 'deploy'
         env:
           BBOX: ${{ steps.coverage.outputs.bbox }}
           COASTAL: ${{ steps.coverage.outputs.coastal }}
         run: bash download.sh
 
       - name: Import map data and render retina tiles
-        if: steps.plan.outputs.action != 'skip'
+        if: steps.plan.outputs.action == 'deploy'
         run: |
           docker run --rm --network none --env CITY \
             --shm-size=512m --entrypoint bash \
@@ -98,7 +101,7 @@ jobs:
             "$IMAGE" /job/scripts/render.sh "$(id -u):$(id -g)"
 
       - name: Verify PNG8 tiles
-        if: steps.plan.outputs.action != 'skip'
+        if: steps.plan.outputs.action == 'deploy'
         run: |
           find "$OUTPUT/tiles" -name '*.png' -print0 | xargs -0 pngcheck -q
           python3 tiles.py package "$OUTPUT"
@@ -124,6 +127,6 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           WORKER_PREFIX: ${{ secrets.WORKER_PREFIX }}
-          TILE_DOMAIN: ${{ secrets[steps.coverage.outputs.domain_secret] }}
+          TILE_ZONE: ${{ secrets[steps.coverage.outputs.zone_secret] }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: python3 deploy.py publish

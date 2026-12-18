@@ -1,0 +1,15 @@
+{
+  "zone": "international",
+  "sources": [
+    "https://download.openstreetmap.fr/extracts/europe/czech_republic-latest.osm.pbf",
+    "https://download.geofabrik.de/europe/czech-republic/czech-republic-latest.osm.pbf",
+    "https://data.bbbike.org/osm/pbf/region/europe/czech-republic.osm.pbf"
+  ],
+  "north_west": [50.21, 14.15],
+  "south_east": [49.91, 14.75],
+  "min_zoom": 11,
+  "max_zoom": 17,
+  "sprite_min_zoom": 16,
+  "margin": 1,
+  "land_point": [50.0755, 14.4378]
+}

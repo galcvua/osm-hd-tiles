@@ -76,6 +76,13 @@ def asset_count():
     return count
 
 
+def zone_secret(config):
+    zone = config.get("zone", "default")
+    if zone not in ("default", "international", "kharkiv"):
+        raise ValueError("Unknown tile zone")
+    return f"TILE_ZONE_{zone.upper()}"
+
+
 def check_config():
     north, west = NORTH_WEST
     south, east = SOUTH_EAST
@@ -262,7 +269,7 @@ if __name__ == "__main__":
         with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
             print("bbox=" + ",".join(map(str, extract_bbox())), file=stream)
             print(f"coastal={str(bool(SEA_POINT)).lower()}", file=stream)
-            print("domain_secret=TILE_DOMAIN_" + CITY.upper().replace("-", "_"), file=stream)
+            print("zone_secret=" + zone_secret(CONFIG), file=stream)
     elif args.action == "render":
         render(args.output)
     else:

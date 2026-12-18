@@ -1,0 +1,15 @@
+{
+  "zone": "international",
+  "sources": [
+    "https://download.geofabrik.de/europe/estonia/estonia-latest.osm.pbf",
+    "https://data.bbbike.org/osm/pbf/region/europe/estonia.osm.pbf"
+  ],
+  "north_west": [59.57, 24.47],
+  "south_east": [59.29, 25.04],
+  "min_zoom": 11,
+  "max_zoom": 17,
+  "sprite_min_zoom": 16,
+  "margin": 1,
+  "sea_point": [59.5, 24.75],
+  "land_point": [59.437, 24.7536]
+}

@@ -1,4 +1,5 @@
 {
+  "zone": "kharkiv",
   "sources": [
     "https://download.openstreetmap.fr/extracts/europe/ukraine/kharkiv_oblast-latest.osm.pbf",
     "https://download.geofabrik.de/europe/ukraine/ukraine-latest.osm.pbf"

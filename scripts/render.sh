@@ -2,6 +2,9 @@
 # Run inside the disposable tile-server image. Only /output leaves the container.
 set -euo pipefail
 
+echo "Disk space before PostgreSQL import"
+df -h /data /output
+
 # Skip the global downloader. Coastal builds import the mounted water data in tiles.py.
 mv /home/renderer/src/openstreetmap-carto-backup/external-data.yml /tmp/
 THREADS=2 OSM2PGSQL_EXTRA_ARGS="--drop --cache 1024" /run.sh import

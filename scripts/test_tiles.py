@@ -13,6 +13,48 @@ with patch.dict(os.environ, CITY="chisinau"):
     import tiles as chisinau
 
 
+class ZoneTest(unittest.TestCase):
+    def test_zone_selection(self):
+        self.assertEqual(chisinau.zone_secret({}), "TILE_ZONE_DEFAULT")
+        self.assertEqual(chisinau.zone_secret({"zone": "default"}), "TILE_ZONE_DEFAULT")
+        self.assertEqual(chisinau.zone_secret(chisinau.CONFIG), "TILE_ZONE_INTERNATIONAL")
+        self.assertEqual(chisinau.zone_secret({"zone": "kharkiv"}), "TILE_ZONE_KHARKIV")
+        with self.assertRaisesRegex(ValueError, "Unknown tile zone"):
+            chisinau.zone_secret({"zone": "typo"})
+
+    def test_route_uses_city_and_selected_suffix(self):
+        with patch.dict(os.environ, TILE_ZONE="maps.example.org"):
+            self.assertEqual(deploy.tile_host(), "osmhd-chisinau.maps.example.org")
+
+    def test_invalid_suffix_fails_before_contacting_cloudflare(self):
+        for suffix in ("", "https://example.org", "example.org/tiles", ".example.org", "example..org"):
+            with (self.subTest(suffix=suffix), patch.dict(os.environ, TILE_ZONE=suffix),
+                  patch.object(deploy, "cloudflare") as api):
+                with self.assertRaisesRegex(ValueError, "TILE_ZONE_INTERNATIONAL"):
+                    deploy.custom_domain()
+                api.assert_not_called()
+
+
+class DeploymentTest(unittest.TestCase):
+    def test_only_scheduled_runs_skip_current_workers(self):
+        for event, current, action in (
+            ("workflow_dispatch", True, "deploy"),
+            ("schedule", False, "deploy"),
+            ("schedule", True, "skip"),
+        ):
+            with (self.subTest(event=event, current=current), TemporaryDirectory() as directory,
+                  patch.dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_OUTPUT=f"{directory}/output"),
+                  patch.object(deploy, "custom_domain", return_value={"enabled": True}),
+                  patch.object(deploy, "active_version", return_value="v1"),
+                  patch.object(deploy, "current_version", return_value=current) as check_age,
+                  patch.object(deploy, "check_routes") as check_routes,
+                  patch.object(deploy, "summary")):
+                deploy.plan()
+                self.assertEqual(Path(directory, "output").read_text(), f"action={action}\n")
+                self.assertEqual(check_age.called, event == "schedule")
+                self.assertEqual(check_routes.called, action == "skip")
+
+
 class CityTest(unittest.TestCase):
     def test_sprite_grid_includes_partial_edges(self):
         self.assertEqual(chisinau.asset_bounds(15), chisinau.coverage(15))

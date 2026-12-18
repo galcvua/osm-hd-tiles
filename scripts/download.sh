@@ -2,8 +2,10 @@
 # Download on the runner. The rendering container has no network access.
 set -euo pipefail
 source_file="$RUNNER_TEMP/source.osm.pbf"
+neighbor_file="$RUNNER_TEMP/neighbor.osm.pbf"
 compact_file="$RUNNER_TEMP/compact.osm.pbf"
 config="$(dirname "$0")/../cities/$CITY.json"
+needs_neighbor=$(jq 'has("neighbor_sources")' "$config")
 
 download() {
     local url=$1 target=$2 start=$SECONDS
@@ -18,27 +20,47 @@ download() {
     echo "Downloaded ${target##*/} in $((SECONDS - start))s"
 }
 
-extract_region() {
+compact_region() {
     # Osmium sizes its extraction bitsets by the highest node ID.
-    # Compact only the disposable snapshot, including references to those nodes.
-    osmium renumber --object-type node "$source_file" --overwrite -o "$compact_file" &&
-        osmium extract --bbox "$BBOX" --strategy smart \
-            "$compact_file" --overwrite -o "$RUNNER_TEMP/region.osm.pbf"
+    if [[ "$needs_neighbor" == true ]]; then
+        # Keep original IDs through the merge. Overlapping extracts can have
+        # different versions of the same feature, so keep only the latest.
+        osmium merge --with-history "$source_file" "$neighbor_file" -f osh.pbf |
+            osmium time-filter -F osh.pbf - -f pbf |
+            osmium renumber -F pbf - --object-type node --overwrite -o "$compact_file"
+    else
+        osmium renumber --object-type node "$source_file" --overwrite -o "$compact_file"
+    fi
 }
 
-download_region() {
+extract_region() {
+    compact_region && osmium extract --bbox "$BBOX" --strategy smart \
+        "$compact_file" --overwrite -o "$RUNNER_TEMP/region.osm.pbf"
+}
+
+check_neighbor() {
+    local nodes
+    nodes=$(osmium fileinfo -e -g data.count.nodes "$neighbor_file") && ((nodes > 0))
+}
+
+download_extract() {
+    local field=$1 target=$2 process=$3 url
     while read -r url; do
-        if download "$url" "$source_file" && extract_region; then
+        if download "$url" "$target" && "$process"; then
             echo "Map data from $url" >> "$GITHUB_STEP_SUMMARY"
             return 0
         fi
         echo "::warning::Could not download or extract $url"
-    done < <(jq -r '.sources[]' "$config")
-    echo "::error::No usable map extract for $CITY."
+    done < <(jq -r --arg field "$field" '.[$field][]' "$config")
+    echo "::error::No usable map extract in $field for $CITY."
     return 1
 }
 
-download_region
+if [[ "$needs_neighbor" == true ]]; then
+    download_extract neighbor_sources "$neighbor_file" check_neighbor
+fi
+download_extract sources "$source_file" extract_region
+if [[ "$needs_neighbor" == true ]]; then rm "$neighbor_file"; fi
 rm "$source_file" "$compact_file"
 mkdir -p "$RUNNER_TEMP/coast"
 if [[ "$COASTAL" == true ]]; then

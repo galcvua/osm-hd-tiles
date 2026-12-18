@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -12,11 +13,10 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from tiles import CITY, CONFIG, SIZE, check_config
+from tiles import CITY, CONFIG, SIZE, check_config, zone_secret
 
 ROOT = Path(__file__).resolve().parents[1]
 NAME = f"{os.environ.get('WORKER_PREFIX', '').strip()}-{CITY}"
-HOST = os.environ.get("TILE_DOMAIN", "").strip()
 PUBLIC = Path("public")
 ASSET_COUNT = check_config()
 REFRESH_MONTHS = CONFIG.get("refresh_months", 1)
@@ -46,9 +46,18 @@ def active_version():
     return versions[0]["version_id"]
 
 
+def tile_host():
+    zone = os.environ.get("TILE_ZONE", "").strip()
+    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    if not re.fullmatch(rf"{label}(?:\.{label})+", zone):
+        raise ValueError(f"Missing or invalid domain suffix in {zone_secret(CONFIG)}")
+    return f"osmhd-{CITY}.{zone}"
+
+
 def custom_domain():
-    for domain in cloudflare(f"domains?hostname={HOST}"):
-        if domain["hostname"] == HOST:
+    host = tile_host()
+    for domain in cloudflare(f"domains?hostname={host}"):
+        if domain["hostname"] == host:
             if domain["service"] != NAME:
                 raise RuntimeError("Custom domain belongs to a different Worker")
             return domain
@@ -77,19 +86,18 @@ def current_version(version):
 
 
 def plan():
-    verify_only = os.environ.get("VERIFY_ONLY") == "true"
     domain = custom_domain()
     action = "deploy"
     try:
         version = active_version()
     except HTTPError as error:
         # Only a new Worker can claim a previously unused hostname.
-        if error.code != 404 or domain or verify_only:
+        if error.code != 404 or domain:
             raise
     else:
         if not domain:
             raise RuntimeError("The Worker is missing its custom domain")
-        if verify_only or (os.environ["GITHUB_EVENT_NAME"] == "schedule" and current_version(version)):
+        if os.environ["GITHUB_EVENT_NAME"] == "schedule" and current_version(version):
             check_routes(domain)
             summary("Verified active version and routing. Public previews and workers.dev are off.")
             action = "skip"
@@ -121,7 +129,7 @@ def publish():
     log = runner / "wrangler-upload.ndjson"
     config = json.loads((ROOT / "wrangler.template.json").read_text())
     config["name"] = NAME
-    config["routes"][0]["pattern"] = HOST
+    config["routes"][0]["pattern"] = tile_host()
     config["assets"]["directory"] = str(PUBLIC.resolve())
     config_path = runner / "wrangler.json"
     config_path.write_text(json.dumps(config))
@@ -148,7 +156,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["plan", "publish"])
     command = parser.parse_args().command
-    for key in ("CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "TILE_DOMAIN", "WORKER_PREFIX"):
+    for key in ("CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "WORKER_PREFIX"):
         if not os.environ.get(key, "").strip():
             raise SystemExit(f"Missing production secret for {key}")
     try:

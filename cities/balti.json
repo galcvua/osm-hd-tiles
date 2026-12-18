@@ -1,0 +1,15 @@
+{
+  "zone": "international",
+  "sources": [
+    "https://download.geofabrik.de/europe/moldova/moldova-latest.osm.pbf",
+    "https://data.bbbike.org/osm/pbf/region/europe/moldova.osm.pbf"
+  ],
+  "north_west": [47.81, 27.76],
+  "south_east": [47.69, 28.04],
+  "min_zoom": 11,
+  "max_zoom": 16,
+  "sprite_min_zoom": 16,
+  "min_zoom_margin": 0,
+  "margin": 1,
+  "land_point": [47.7584, 27.9245]
+}
