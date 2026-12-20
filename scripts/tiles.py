@@ -181,32 +181,20 @@ def import_ocean():
         raise ValueError(f"Missing ocean coverage at {SEA_POINT} for {CITY}")
 
 
-def filter_residential_labels(style):
-    # Carto uses the same SQL for icons and text. Only change the text layer.
-    table = style.find("Layer[@name='text-point']/Datasource/Parameter[@name='table']")
-    clause = "WHERE feature IS NOT NULL"
-    if table is None or not table.text or table.text.count(clause) != 1 or "AS features" not in table.text:
-        raise ValueError("Unexpected Carto text-point query")
-
-    # Carto appends a newline for optional elevation text. Compare the plain
-    # name within 500 Web Mercator units of the polygon's label point.
-    # Match placenames-small visibility for quarters (z14–16) and neighbourhoods (z15–19).
-    table.text = table.text.replace(clause, clause + """
-      AND CASE WHEN features.feature = 'landuse_residential'
-                 AND features.way_area IS NOT NULL AND rtrim(features.name, chr(10)) <> ''
-        THEN NOT EXISTS (
-          SELECT 1 FROM planet_osm_point AS p
-          WHERE p.name = rtrim(features.name, chr(10))
-            AND ((p.place = 'quarter' AND !scale_denominator! BETWEEN 5000 AND 50000)
-              OR (p.place = 'neighbourhood' AND !scale_denominator! BETWEEN 750 AND 25000))
-            AND ST_DWithin(p.way, features.way, 500)
-        )
-        ELSE TRUE END""")
+def patch_layer_query(style, layer, original, replacement):
+    table = style.find(f"Layer[@name='{layer}']/Datasource/Parameter[@name='table']")
+    if table is None or not table.text or table.text.count(original) != 1:
+        raise ValueError(f"Unexpected Carto {layer} query")
+    table.text = table.text.replace(original, replacement)
 
 
 def load_style():
     style = ET.parse("mapnik.xml").getroot()
-    filter_residential_labels(style)
+    # Leave residential fills and icons alone. Only place points label districts.
+    patch_layer_query(style, "text-point", "WHERE feature IS NOT NULL", "WHERE feature <> 'landuse_residential'")
+    # Carto shows quarters at z14–16. Defer neighbourhoods until z17.
+    patch_layer_query(style, "placenames-small", "'quarter', 'neighbourhood'",
+                      "CASE WHEN !scale_denominator! >= 5000 THEN 'quarter' ELSE 'neighbourhood' END")
     skipped = {"icesheet-poly", "icesheet-outlines", "necountries"}
     if SEA_POINT:
         # Use the same detailed polygons for Carto's low-zoom ocean layer.

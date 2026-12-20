@@ -86,46 +86,46 @@ class DeploymentTest(unittest.TestCase):
 
 
 class LabelTest(unittest.TestCase):
-    def test_only_hide_nearby_residential_duplicates_at_place_zooms(self):
-        query = "SELECT id FROM labels AS features WHERE feature IS NOT NULL ORDER BY id"
+    def test_place_labels_switch_at_z17_without_residential_names(self):
+        text = "SELECT name FROM labels WHERE feature IS NOT NULL ORDER BY name"
+        places = "SELECT name FROM points WHERE place IN ('suburb', 'quarter', 'neighbourhood', 'farm') ORDER BY name"
         style = ET.Element("Map")
-        for layer in ("text-point", "amenity-points"):
+        for layer, query in (("text-point", text), ("amenity-points", text), ("placenames-small", places)):
             source = ET.SubElement(ET.SubElement(style, "Layer", name=layer), "Datasource")
             ET.SubElement(source, "Parameter", name="table").text = query
         with patch.object(ET, "parse", return_value=ET.ElementTree(style)):
             result = ET.fromstring(chisinau.load_style())
-        self.assertEqual(result.findtext("Layer[@name='amenity-points']/Datasource/Parameter"), query)
-        sql = result.findtext("Layer[@name='text-point']/Datasource/Parameter")
+        self.assertEqual(result.findtext("Layer[@name='amenity-points']/Datasource/Parameter"), text)
+        text_sql = result.findtext("Layer[@name='text-point']/Datasource/Parameter")
+        places_sql = result.findtext("Layer[@name='placenames-small']/Datasource/Parameter")
 
-        # Use one-dimensional distances to exercise the renderer SQL without PostGIS.
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
-        db.create_function("chr", 1, chr)
-        db.create_function("ST_DWithin", 3, lambda a, b, radius: abs(a - b) <= radius)
         db.executescript("""
-            CREATE TABLE planet_osm_point (place, name, way);
-            INSERT INTO planet_osm_point VALUES ('quarter', 'A', 0), ('neighbourhood', 'B', 0);
-            CREATE TABLE labels (id, feature, name, way, way_area);
+            CREATE TABLE labels (feature, name);
             INSERT INTO labels VALUES
-                (1, 'landuse_residential', 'A' || chr(10), 407, 100),
-                (2, 'landuse_residential', 'B', 10, 100),
-                (3, 'landuse_residential', 'A', 1200, 100),
-                (4, 'landuse_residential', 'C', 0, 100),
-                (5, 'landuse_residential', 'A', 0, NULL),
-                (6, 'leisure_park', 'A', 0, 100),
-                (7, 'amenity_school', 'B', 0, 100);
+                ('landuse_residential', 'Мікрорайон 524'),
+                ('landuse_residential', 'Standalone'),
+                ('leisure_park', 'Park'),
+                ('amenity_school', 'School');
+            CREATE TABLE points (place, name);
+            INSERT INTO points VALUES
+                ('quarter', '524-й мікрорайон'),
+                ('neighbourhood', 'Local name'),
+                ('suburb', 'Suburb'),
+                ('farm', 'Farm');
         """)
-        for zoom in range(13, 21):
+        self.assertEqual(db.execute(text_sql).fetchall(), [('Park',), ('School',)])
+        for zoom in range(14, 20):
             with self.subTest(zoom=zoom):
-                rows = db.execute(sql.replace("!scale_denominator!", str(559082264 / 2**zoom)))
-                hidden = {1} if 14 <= zoom <= 16 else set()
-                if 15 <= zoom <= 19:
-                    hidden.add(2)
-                self.assertEqual([row[0] for row in rows], sorted(set(range(1, 8)) - hidden))
+                rows = db.execute(places_sql.replace("!scale_denominator!", str(559082264 / 2**zoom)))
+                district = "524-й мікрорайон" if zoom <= 16 else "Local name"
+                self.assertEqual({name for name, in rows}, {district, "Suburb", "Farm"})
 
     def test_unexpected_carto_style_fails_explicitly(self):
-        with self.assertRaisesRegex(ValueError, "text-point"):
-            chisinau.filter_residential_labels(ET.Element("Map"))
+        with patch.object(ET, "parse", return_value=ET.ElementTree(ET.Element("Map"))):
+            with self.assertRaisesRegex(ValueError, "text-point"):
+                chisinau.load_style()
 
 
 class CityTest(unittest.TestCase):
