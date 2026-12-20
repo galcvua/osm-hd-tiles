@@ -1,0 +1,43 @@
+name: Prepare map input
+description: Validate a shared monthly download or fetch it from the configured providers.
+inputs:
+  kind:
+    description: sources, neighbor_sources or water
+    required: true
+  cache-key:
+    description: Exact monthly key, empty for inputs used by a single city
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/restore@v6
+      id: restore
+      if: inputs.cache-key != ''
+      continue-on-error: true
+      with:
+        path: ${{ runner.temp }}/tile-download
+        key: ${{ inputs.cache-key }}
+
+    - shell: bash
+      env:
+        KIND: ${{ inputs.kind }}
+        CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+      run: bash "$GITHUB_WORKSPACE/scripts/download.sh" "$KIND"
+
+    # Publish before rendering so other cities can reuse the file immediately.
+    - uses: actions/cache/save@v6
+      if: inputs.cache-key != '' && steps.restore.outputs.cache-hit != 'true'
+      continue-on-error: true
+      with:
+        path: ${{ runner.temp }}/tile-download
+        key: ${{ inputs.cache-key }}
+
+    - shell: bash
+      env:
+        KIND: ${{ inputs.kind }}
+      run: |
+        if [[ "$KIND" == neighbor_sources ]]; then
+          mv "$RUNNER_TEMP/tile-download/input.osm.pbf" "$RUNNER_TEMP/neighbor.osm.pbf"
+        fi
+        rm -f "$RUNNER_TEMP/tile-download/"{input.osm.pbf,water.zip}

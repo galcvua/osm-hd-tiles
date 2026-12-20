@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Download on the runner. The rendering container has no network access.
 set -euo pipefail
-source_file="$RUNNER_TEMP/source.osm.pbf"
+mkdir -p "$RUNNER_TEMP/tile-download" "$RUNNER_TEMP/coast"
+source_file="$RUNNER_TEMP/tile-download/input.osm.pbf"
+water_file="$RUNNER_TEMP/tile-download/water.zip"
 neighbor_file="$RUNNER_TEMP/neighbor.osm.pbf"
 compact_file="$RUNNER_TEMP/compact.osm.pbf"
 config="$(dirname "$0")/../cities/$CITY.json"
@@ -35,41 +37,57 @@ compact_region() {
 
 extract_region() {
     compact_region && osmium extract --bbox "$BBOX" --strategy smart \
-        "$compact_file" --overwrite -o "$RUNNER_TEMP/region.osm.pbf"
+        "$compact_file" --overwrite -o "$RUNNER_TEMP/region.osm.pbf" &&
+        check_nodes "$RUNNER_TEMP/region.osm.pbf"
 }
 
-check_neighbor() {
+check_nodes() {
     local nodes
-    nodes=$(osmium fileinfo -e -g data.count.nodes "$neighbor_file") && ((nodes > 0))
+    nodes=$(osmium fileinfo -e -g data.count.nodes "$1") && ((nodes > 0))
 }
 
-download_extract() {
-    local field=$1 target=$2 process=$3 url
-    while read -r url; do
-        if download "$url" "$target" && "$process"; then
+extract_water() {
+    local shape bounds
+    shape=$(unzip -Z1 "$water_file" '*/water_polygons.shp') || return 1
+    IFS=, read -ra bounds <<< "$BBOX"
+    ogr2ogr -overwrite -f "ESRI Shapefile" "$RUNNER_TEMP/coast/water_polygons.shp" \
+        "/vsizip/$water_file/$shape" -spat_srs EPSG:4326 -spat "${bounds[@]}"
+}
+
+prepare_input() {
+    local target=$1 process=$2 url
+    shift 2
+    if [[ ${CACHE_HIT:-} == true ]]; then
+        if [[ -s "$target" ]] && "$process" "$target"; then
+            echo "Map data from Actions cache ($kind)" >> "$GITHUB_STEP_SUMMARY"
+            return 0
+        fi
+        echo "::warning::Unusable cached $kind for $CITY. Trying the providers."
+    fi
+    for url in "$@"; do
+        if download "$url" "$target" && "$process" "$target"; then
             echo "Map data from $url" >> "$GITHUB_STEP_SUMMARY"
             return 0
         fi
         echo "::warning::Could not download or extract $url"
-    done < <(jq -r --arg field "$field" '.[$field][]' "$config")
-    echo "::error::No usable map extract in $field for $CITY."
+    done
+    echo "::error::No usable map extract in $kind for $CITY."
     return 1
 }
 
-if [[ "$needs_neighbor" == true ]]; then
-    download_extract neighbor_sources "$neighbor_file" check_neighbor
-fi
-download_extract sources "$source_file" extract_region
-if [[ "$needs_neighbor" == true ]]; then rm "$neighbor_file"; fi
-rm "$source_file" "$compact_file"
-mkdir -p "$RUNNER_TEMP/coast"
-if [[ "$COASTAL" == true ]]; then
-    download https://osmdata.openstreetmap.de/download/water-polygons-split-3857.zip "$RUNNER_TEMP/water.zip"
-    # Read the world dataset once, directly from the archive. Keep only local
-    # polygons on disk for the offline rendering containers.
-    shape=$(unzip -Z1 "$RUNNER_TEMP/water.zip" '*/water_polygons.shp')
-    IFS=, read -ra bounds <<< "$BBOX"
-    ogr2ogr -f "ESRI Shapefile" "$RUNNER_TEMP/coast/water_polygons.shp" \
-        "/vsizip/$RUNNER_TEMP/water.zip/$shape" -spat_srs EPSG:4326 -spat "${bounds[@]}"
-    rm "$RUNNER_TEMP/water.zip"
-fi
+kind=$1
+case "$kind" in
+    neighbor_sources|sources)
+        mapfile -t urls < <(jq -r --arg field "$kind" '.[$field][]' "$config")
+        if [[ "$kind" == neighbor_sources ]]; then
+            prepare_input "$source_file" check_nodes "${urls[@]}"
+        else
+            prepare_input "$source_file" extract_region "${urls[@]}"
+            rm -f "$neighbor_file" "$compact_file"
+        fi
+        ;;
+    water)
+        prepare_input "$water_file" extract_water https://osmdata.openstreetmap.de/download/water-polygons-split-3857.zip
+        ;;
+    *) echo "::error::Unknown map input $kind"; exit 1 ;;
+esac

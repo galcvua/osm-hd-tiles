@@ -10,12 +10,14 @@ import subprocess
 import time
 import xml.etree.ElementTree as ET
 from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 
 CITY = os.environ["CITY"]
 if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", CITY):
     raise ValueError("Invalid city slug")
-CONFIG = json.loads((Path(__file__).resolve().parents[1] / "cities" / f"{CITY}.json").read_text())
+CITIES = Path(__file__).resolve().parents[1] / "cities"
+CONFIG = json.loads((CITIES / f"{CITY}.json").read_text())
 NORTH_WEST = CONFIG["north_west"]
 SOUTH_EAST = CONFIG["south_east"]
 LAND_POINT = CONFIG["land_point"]
@@ -81,6 +83,19 @@ def zone_secret(config):
     if zone not in ("default", "international", "kharkiv"):
         raise ValueError("Unknown tile zone")
     return f"TILE_ZONE_{zone.upper()}"
+
+
+def shared_cache_keys(config, cities, month):
+    # A primary source in one city can be a neighbouring extract in another.
+    fields = ("sources", "neighbor_sources")
+    keys = {}
+    for field in fields:
+        urls = config.get(field)
+        if urls and sum(urls == city.get(other) for city in cities for other in fields) > 1:
+            keys[field] = f"map-v1-{month}-" + "|".join(urls)
+    if config.get("sea_point") and sum(bool(city.get("sea_point")) for city in cities) > 1:
+        keys["water"] = f"map-v1-{month}-water-polygons-split-3857"
+    return keys
 
 
 def check_config():
@@ -290,9 +305,14 @@ if __name__ == "__main__":
     count = check_config()
     if args.action == "plan":
         print(f"{CITY} · {count:,} PNGs at z{ZOOMS.start}–{ZOOMS.stop - 1}")
+        cities = [json.loads(path.read_text()) for path in CITIES.glob("*.json")]
+        keys = shared_cache_keys(CONFIG, cities, datetime.now(timezone.utc).strftime("%Y-%m"))
         with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
             print("bbox=" + ",".join(map(str, extract_bbox())), file=stream)
             print(f"coastal={str(bool(SEA_POINT)).lower()}", file=stream)
+            print(f"neighbor={str(bool(CONFIG.get('neighbor_sources'))).lower()}", file=stream)
+            for field, key in keys.items():
+                print(f"{field}_cache={key}", file=stream)
             print("zone_secret=" + zone_secret(CONFIG), file=stream)
     elif args.action == "render":
         render(args.output)

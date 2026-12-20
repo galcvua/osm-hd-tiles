@@ -15,6 +15,34 @@ with patch.dict(os.environ, CITY="chisinau"):
     import tiles as chisinau
 
 
+class MapInputCacheTest(unittest.TestCase):
+    def test_monthly_keys_follow_the_download_across_cities_and_roles(self):
+        moldova = ["https://example.org/moldova.osm.pbf"]
+        romania = ["https://example.org/romania.osm.pbf"]
+        chisinau_config = {"sources": moldova}
+        iasi = {"sources": romania, "neighbor_sources": moldova}
+        cities = [chisinau_config, iasi, {"sources": romania}]
+        keys = chisinau.shared_cache_keys(iasi, cities, "2026-12")
+        self.assertEqual(keys["neighbor_sources"],
+                         chisinau.shared_cache_keys(chisinau_config, cities, "2026-12")["sources"])
+        self.assertNotEqual(keys["sources"], keys["neighbor_sources"])
+        january = chisinau.shared_cache_keys(iasi, cities, "2027-01")
+        self.assertTrue(set(keys.values()).isdisjoint(january.values()))
+
+    def test_only_shared_inputs_are_cached(self):
+        coastal = {"sources": ["a"], "sea_point": [1, 2]}
+        inland = {"sources": ["b"], "neighbor_sources": ["c"]}
+        cities = [coastal, inland]
+        for city in cities:
+            self.assertEqual(chisinau.shared_cache_keys(city, cities, "2026-12"), {})
+        other = {"sources": ["d"], "sea_point": [3, 4]}
+        cities.append(other)
+        keys = chisinau.shared_cache_keys(coastal, cities, "2026-12")
+        self.assertEqual(list(keys), ["water"])
+        self.assertEqual(keys, chisinau.shared_cache_keys(other, cities, "2026-12"))
+        self.assertEqual(chisinau.shared_cache_keys(inland, cities, "2026-12"), {})
+
+
 class ZoneTest(unittest.TestCase):
     def test_zone_selection(self):
         self.assertEqual(chisinau.zone_secret({}), "TILE_ZONE_DEFAULT")

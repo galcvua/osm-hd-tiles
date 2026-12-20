@@ -94,12 +94,30 @@ jobs:
           sudo apt-get clean
           mkdir -p "$OUTPUT"
 
-      - name: Download and extract OpenStreetMap data
+      - name: Prepare neighbouring map data
+        if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.neighbor == 'true'
+        uses: ./.github/actions/map-input
+        with:
+          kind: neighbor_sources
+          cache-key: ${{ steps.coverage.outputs.neighbor_sources_cache }}
+
+      - name: Extract OpenStreetMap data
         if: steps.plan.outputs.action == 'deploy'
+        uses: ./.github/actions/map-input
+        with:
+          kind: sources
+          cache-key: ${{ steps.coverage.outputs.sources_cache }}
         env:
           BBOX: ${{ steps.coverage.outputs.bbox }}
-          COASTAL: ${{ steps.coverage.outputs.coastal }}
-        run: bash download.sh
+
+      - name: Extract coastal polygons
+        if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.coastal == 'true'
+        uses: ./.github/actions/map-input
+        with:
+          kind: water
+          cache-key: ${{ steps.coverage.outputs.water_cache }}
+        env:
+          BBOX: ${{ steps.coverage.outputs.bbox }}
 
       - name: Import map data and render retina tiles
         if: steps.plan.outputs.action == 'deploy'
