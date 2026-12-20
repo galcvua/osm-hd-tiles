@@ -1,0 +1,18 @@
+{
+  "sources": [
+    "https://download.openstreetmap.fr/extracts/europe/ukraine/lviv_oblast-latest.osm.pbf",
+    "https://download.geofabrik.de/europe/ukraine/ukraine-latest.osm.pbf"
+  ],
+  "neighbor_sources": [
+    "https://download.openstreetmap.fr/extracts/europe/ukraine/ivano-frankivsk_oblast-latest.osm.pbf",
+    "https://data.bbbike.org/osm/pbf/region/europe/ukraine.osm.pbf"
+  ],
+  "north_west": [49.662, 23.167],
+  "south_east": [49.130, 24.338],
+  "min_zoom": 11,
+  "max_zoom": 16,
+  "sprite_min_zoom": 16,
+  "min_zoom_margin": 0,
+  "margin": 1,
+  "land_point": [49.2577, 23.8472]
+}
