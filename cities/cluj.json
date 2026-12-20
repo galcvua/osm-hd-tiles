@@ -1,0 +1,14 @@
+{
+  "zone": "international",
+  "sources": [
+    "https://download.geofabrik.de/europe/romania/romania-latest.osm.pbf",
+    "https://data.bbbike.org/osm/pbf/region/europe/romania.osm.pbf"
+  ],
+  "north_west": [46.90, 23.28],
+  "south_east": [46.57, 23.85],
+  "min_zoom": 11,
+  "max_zoom": 17,
+  "sprite_min_zoom": 16,
+  "margin": 1,
+  "land_point": [46.7712, 23.6236]
+}

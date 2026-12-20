@@ -1,0 +1,18 @@
+{
+  "sources": [
+    "https://download.openstreetmap.fr/extracts/europe/ukraine/zakarpattia_oblast-latest.osm.pbf",
+    "https://download.geofabrik.de/europe/ukraine/ukraine-latest.osm.pbf"
+  ],
+  "neighbor_sources": [
+    "https://download.openstreetmap.fr/extracts/europe/slovakia-latest.osm.pbf",
+    "https://download.geofabrik.de/europe/slovakia/slovakia-latest.osm.pbf"
+  ],
+  "north_west": [48.655, 22.22],
+  "south_east": [48.572, 22.363],
+  "min_zoom": 11,
+  "max_zoom": 16,
+  "sprite_min_zoom": 16,
+  "min_zoom_margin": 0,
+  "margin": 1,
+  "land_point": [48.613249, 22.308682]
+}

@@ -9,7 +9,7 @@ on:
       city:
         description: City to deploy
         type: choice
-        options: [kharkiv, odesa, chisinau, lviv, stryi, iasi, balti, prague, bucharest, tallinn]
+        options: [kharkiv, odesa, chisinau, lviv, stryi, iasi, balti, prague, bucharest, tallinn, budapest, vilnius, uzhhorod, cluj]
         required: true
         default: kharkiv
 
@@ -37,7 +37,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        city: ${{ fromJSON(github.event_name == 'schedule' && '["kharkiv","odesa","chisinau","lviv","stryi","iasi","balti","prague","bucharest","tallinn"]' || format('["{0}"]', inputs.city)) }}
+        city: ${{ fromJSON(github.event_name == 'schedule' && '["kharkiv","odesa","chisinau","lviv","stryi","iasi","balti","prague","bucharest","tallinn","budapest","vilnius","uzhhorod","cluj"]' || format('["{0}"]', inputs.city)) }}
     concurrency:
       group: ${{ matrix.city }}-tiles-deploy
       cancel-in-progress: false

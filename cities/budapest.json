@@ -1,0 +1,15 @@
+{
+  "zone": "international",
+  "sources": [
+    "https://download.geofabrik.de/europe/hungary/hungary-latest.osm.pbf",
+    "https://data.bbbike.org/osm/pbf/region/europe/hungary.osm.pbf"
+  ],
+  "north_west": [47.69, 18.79],
+  "south_east": [47.27, 19.365],
+  "min_zoom": 11,
+  "max_zoom": 17,
+  "sprite_min_zoom": 16,
+  "min_zoom_margin": 0,
+  "margin": 1,
+  "land_point": [47.4979, 19.0402]
+}

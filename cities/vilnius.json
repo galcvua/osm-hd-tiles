@@ -1,0 +1,15 @@
+{
+  "zone": "international",
+  "sources": [
+    "https://download.geofabrik.de/europe/lithuania/lithuania-latest.osm.pbf",
+    "https://data.bbbike.org/osm/pbf/region/europe/lithuania.osm.pbf"
+  ],
+  "north_west": [54.87, 24.97],
+  "south_east": [54.53, 25.57],
+  "min_zoom": 11,
+  "max_zoom": 17,
+  "sprite_min_zoom": 16,
+  "min_zoom_margin": 0,
+  "margin": 1,
+  "land_point": [54.6872, 25.2797]
+}
