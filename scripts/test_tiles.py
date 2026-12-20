@@ -1,8 +1,10 @@
 """Run with python3 -m unittest from scripts."""
 
 import os
+import sqlite3
 import sys
 import unittest
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -53,6 +55,49 @@ class DeploymentTest(unittest.TestCase):
                 self.assertEqual(Path(directory, "output").read_text(), f"action={action}\n")
                 self.assertEqual(check_age.called, event == "schedule")
                 self.assertEqual(check_routes.called, action == "skip")
+
+
+class LabelTest(unittest.TestCase):
+    def test_only_hide_nearby_residential_duplicates_at_place_zooms(self):
+        query = "SELECT id FROM labels AS features WHERE feature IS NOT NULL ORDER BY id"
+        style = ET.Element("Map")
+        for layer in ("text-point", "amenity-points"):
+            source = ET.SubElement(ET.SubElement(style, "Layer", name=layer), "Datasource")
+            ET.SubElement(source, "Parameter", name="table").text = query
+        with patch.object(ET, "parse", return_value=ET.ElementTree(style)):
+            result = ET.fromstring(chisinau.load_style())
+        self.assertEqual(result.findtext("Layer[@name='amenity-points']/Datasource/Parameter"), query)
+        sql = result.findtext("Layer[@name='text-point']/Datasource/Parameter")
+
+        # Use one-dimensional distances to exercise the renderer SQL without PostGIS.
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.create_function("chr", 1, chr)
+        db.create_function("ST_DWithin", 3, lambda a, b, radius: abs(a - b) <= radius)
+        db.executescript("""
+            CREATE TABLE planet_osm_point (place, name, way);
+            INSERT INTO planet_osm_point VALUES ('quarter', 'A', 0), ('neighbourhood', 'B', 0);
+            CREATE TABLE labels (id, feature, name, way, way_area);
+            INSERT INTO labels VALUES
+                (1, 'landuse_residential', 'A' || chr(10), 407, 100),
+                (2, 'landuse_residential', 'B', 10, 100),
+                (3, 'landuse_residential', 'A', 1200, 100),
+                (4, 'landuse_residential', 'C', 0, 100),
+                (5, 'landuse_residential', 'A', 0, NULL),
+                (6, 'leisure_park', 'A', 0, 100),
+                (7, 'amenity_school', 'B', 0, 100);
+        """)
+        for zoom in range(13, 21):
+            with self.subTest(zoom=zoom):
+                rows = db.execute(sql.replace("!scale_denominator!", str(559082264 / 2**zoom)))
+                hidden = {1} if 14 <= zoom <= 16 else set()
+                if 15 <= zoom <= 19:
+                    hidden.add(2)
+                self.assertEqual([row[0] for row in rows], sorted(set(range(1, 8)) - hidden))
+
+    def test_unexpected_carto_style_fails_explicitly(self):
+        with self.assertRaisesRegex(ValueError, "text-point"):
+            chisinau.filter_residential_labels(ET.Element("Map"))
 
 
 class CityTest(unittest.TestCase):
