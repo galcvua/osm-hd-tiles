@@ -7,14 +7,17 @@ on:
   workflow_dispatch:
     inputs:
       city:
-        description: City to deploy
+        description: Map to deploy
         type: choice
-        options: [kharkiv, odesa, chisinau, lviv, stryi, iasi, balti, prague, bucharest, tallinn, budapest, vilnius, uzhhorod, cluj]
+        options: [kharkiv, odesa, chisinau, lviv, stryi, iasi, balti, prague, bucharest, tallinn, budapest, vilnius, uzhhorod, cluj, lowzoom]
         required: true
         default: kharkiv
 
 permissions:
   contents: read
+
+env:
+  IMAGE: overv/openstreetmap-tile-server@sha256:b6a79da39b6d0758368f7c62d22e49dd3ec59e78b194a5ef9dee2723b1f3fa79
 
 jobs:
   keepalive:
@@ -41,19 +44,18 @@ jobs:
     concurrency:
       group: ${{ matrix.city }}-tiles-deploy
       cancel-in-progress: false
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && inputs.city != 'lowzoom'
     environment: production
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     env:
       CITY: ${{ matrix.city }}
       OUTPUT: ${{ github.workspace }}/${{ matrix.city }}-tiles
-      IMAGE: overv/openstreetmap-tile-server@sha256:b6a79da39b6d0758368f7c62d22e49dd3ec59e78b194a5ef9dee2723b1f3fa79
-    defaults:
+    defaults: &defaults
       run:
         shell: bash
         working-directory: scripts
-    steps:
+    steps: &deploy
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -68,10 +70,12 @@ jobs:
       - name: Check the standalone Worker
         id: plan
         timeout-minutes: 3
-        env:
+        env: &cloudflare
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           WORKER_PREFIX: ${{ secrets.WORKER_PREFIX }}
-          TILE_ZONE: ${{ secrets[steps.coverage.outputs.zone_secret] }}
+          TILE_ZONE_DEFAULT: ${{ secrets.TILE_ZONE_DEFAULT }}
+          TILE_ZONE_INTERNATIONAL: ${{ secrets.TILE_ZONE_INTERNATIONAL }}
+          TILE_ZONE_KHARKIV: ${{ secrets.TILE_ZONE_KHARKIV }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: python3 deploy.py plan
 
@@ -97,13 +101,37 @@ jobs:
           cache-key: ${{ steps.coverage.outputs.neighbor_sources_cache }}
 
       - name: Extract OpenStreetMap data
-        if: steps.plan.outputs.action == 'deploy'
+        if: steps.plan.outputs.action == 'deploy' && env.CITY != 'lowzoom'
         uses: ./.github/actions/map-input
         with:
           kind: sources
           cache-key: ${{ steps.coverage.outputs.sources_cache }}
         env:
           BBOX: ${{ steps.coverage.outputs.bbox }}
+
+      # Full-country extracts also used by the cities. Each uses its own monthly cache.
+      - uses: ./.github/actions/map-input
+        if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.czech_republic_cache != ''
+        with: {kind: extract, cache-key: "${{ steps.coverage.outputs.czech_republic_cache }}"}
+      - uses: ./.github/actions/map-input
+        if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.hungary_cache != ''
+        with: {kind: extract, cache-key: "${{ steps.coverage.outputs.hungary_cache }}"}
+      - uses: ./.github/actions/map-input
+        if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.lithuania_cache != ''
+        with: {kind: extract, cache-key: "${{ steps.coverage.outputs.lithuania_cache }}"}
+      - uses: ./.github/actions/map-input
+        if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.moldova_cache != ''
+        with: {kind: extract, cache-key: "${{ steps.coverage.outputs.moldova_cache }}"}
+      - uses: ./.github/actions/map-input
+        if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.romania_cache != ''
+        with: {kind: extract, cache-key: "${{ steps.coverage.outputs.romania_cache }}"}
+      - uses: ./.github/actions/map-input
+        if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.slovakia_cache != ''
+        with: {kind: extract, cache-key: "${{ steps.coverage.outputs.slovakia_cache }}"}
+
+      - name: Clip and merge the low-zoom map
+        if: steps.plan.outputs.action == 'deploy' && env.CITY == 'lowzoom'
+        run: bash lowzoom.sh
 
       - name: Extract coastal polygons
         if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.coastal == 'true'
@@ -142,9 +170,24 @@ jobs:
       - name: Publish verified retina tiles
         timeout-minutes: 10
         if: steps.plan.outputs.action == 'deploy'
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          WORKER_PREFIX: ${{ secrets.WORKER_PREFIX }}
-          TILE_ZONE: ${{ secrets[steps.coverage.outputs.zone_secret] }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        env: *cloudflare
         run: python3 deploy.py publish
+
+  lowzoom:
+    name: Deploy lowzoom
+    needs: render
+    # Reuse city downloads even when a different city failed. Manual lowzoom skips the matrix.
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || inputs.city == 'lowzoom')
+    concurrency:
+      group: lowzoom-tiles-deploy
+      cancel-in-progress: false
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      CITY: lowzoom
+      OUTPUT: ${{ github.workspace }}/lowzoom-tiles
+    defaults: *defaults
+    steps: *deploy

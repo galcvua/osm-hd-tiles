@@ -1,4 +1,4 @@
-"""Sparse low-zoom coverage, partitioned for independent PostGIS imports."""
+"""Sparse low-zoom coverage for a single PostGIS import."""
 
 import json
 import math
@@ -27,29 +27,21 @@ def rectangle(area, zoom):
 def plan(config, cities):
     # Subtract each map's own Workers before taking the union. A neighbouring
     # map can still need an identical XYZ from the shared Worker.
-    seen = defaultdict(set)
-    batches = {}
-    for batch, settings in config["batches"].items():
-        parts = defaultdict(lambda: defaultdict(list))
-        for slug, area in settings["areas"].items():
-            dedicated = [json.loads((cities / f"{city}.json").read_text()) for city in area.get("exclude", [])]
-            for zoom in range(config["min_zoom"], config["max_zoom"] + 1):
-                pending = rectangle(config | area, zoom)
-                for worker in dedicated:
-                    pending -= rectangle(worker, zoom)
-                for x, y in sorted(pending - seen[zoom]):
-                    # Subdivide the two regional maps on z8 tile boundaries.
-                    # At z10+ these also align with the 4x4 metatile grid.
-                    part = slug
-                    if "partition_zoom" in settings:
-                        shift = zoom - settings["partition_zoom"]
-                        part = f"cell-{x >> shift}-{y >> shift}"
-                    parts[part][zoom].append((x, y))
-                seen[zoom].update(pending)
-        if not parts:
-            raise ValueError(f"No shared tiles for {batch}")
-        batches[batch] = parts
-    return batches, seen
+    areas = {}
+    tiles = defaultdict(set)
+    for slug, area in config["areas"].items():
+        dedicated = [json.loads((cities / f"{city}.json").read_text()) for city in area.get("exclude", [])]
+        coords = {}
+        for zoom in range(config["min_zoom"], config["max_zoom"] + 1):
+            pending = rectangle(config | area, zoom)
+            for worker in dedicated:
+                pending -= rectangle(worker, zoom)
+            if pending:
+                coords[zoom] = pending
+                tiles[zoom].update(pending)
+        if coords:
+            areas[slug] = coords
+    return areas, tiles
 
 
 def projected_extent(tiles, extent):
@@ -63,10 +55,12 @@ def projected_extent(tiles, extent):
             max(b[2] for b in boxes), max(b[3] for b in boxes))
 
 
-def write_extracts(folder, parts, extent, bbox):
-    folder.mkdir(parents=True, exist_ok=True)
-    extracts = [{"output": f"{part}.osm.pbf", "bbox": bbox(projected_extent(coords, extent))}
-                for part, coords in parts.items()]
-    # Bound the number of simultaneous Osmium node bitsets on the runner.
-    for start in range(0, len(extracts), 6):
-        (folder / f"extract-{start}.json").write_text(json.dumps({"extracts": extracts[start:start + 6]}))
+def coverage_geojson(areas, extent, bbox):
+    # Dissolve overlapping boxes before clipping so intersections stay filled.
+    features = []
+    for slug, coords in areas.items():
+        w, s, e, n = bbox(projected_extent(coords, extent))
+        ring = [[w, s], [e, s], [e, n], [w, n], [w, s]]
+        features.append({"type": "Feature", "properties": {"city": slug},
+                         "geometry": {"type": "Polygon", "coordinates": [ring]}})
+    return {"type": "FeatureCollection", "features": features}

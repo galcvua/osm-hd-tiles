@@ -46,17 +46,17 @@ def active_version():
     return versions[0]["version_id"]
 
 
-def tile_host(variable="TILE_ZONE"):
+def tile_host(variable):
     zone = os.environ.get(variable, "").strip()
     label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
     if not re.fullmatch(rf"{label}(?:\.{label})+", zone):
-        raise ValueError(f"Missing or invalid domain suffix in {zone_secret(CONFIG) if variable == 'TILE_ZONE' else variable}")
+        raise ValueError(f"Missing or invalid domain suffix in {variable}")
     return f"osmhd-{CITY}.{zone}"
 
 
 def tile_hosts():
     if CITY != "lowzoom":
-        return [tile_host()]
+        return [tile_host(zone_secret(CONFIG))]
     hosts = [tile_host(key) for key in ("TILE_ZONE_DEFAULT", "TILE_ZONE_INTERNATIONAL", "TILE_ZONE_KHARKIV")]
     if len(set(hosts)) != len(hosts):
         raise ValueError("The shared Worker requires distinct zones")

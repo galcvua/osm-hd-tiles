@@ -22,14 +22,11 @@ if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", CITY):
 CITIES = Path(__file__).resolve().parents[1] / "cities"
 SHARED = CITY == "lowzoom"
 CONFIG = json.loads((CITIES.parent / "lowzoom.json" if SHARED else CITIES / f"{CITY}.json").read_text())
-BATCH = os.environ.get("BATCH")
-PART = os.environ.get("PART")
 if SHARED:
-    BATCHES, ALL_TILES = lowzoom.plan(CONFIG, CITIES)
-    SELECTED = BATCHES[BATCH][PART] if PART else ALL_TILES
-    COASTS = {slug: area["sea_point"] for slug, area in CONFIG["batches"][BATCH]["areas"].items()
-              if "sea_point" in area} if BATCH else {}
+    AREAS, ALL_TILES = lowzoom.plan(CONFIG, CITIES)
+    SEA_POINTS = [area["sea_point"] for area in CONFIG["areas"].values() if "sea_point" in area]
 else:
+    SEA_POINTS = [CONFIG["sea_point"]] if CONFIG.get("sea_point") else []
     NORTH_WEST = CONFIG["north_west"]
     SOUTH_EAST = CONFIG["south_east"]
 LAND_POINT = CONFIG.get("land_point")
@@ -37,7 +34,6 @@ ZOOMS = range(CONFIG["min_zoom"], CONFIG["max_zoom"] + 1)
 SPRITE_MIN_ZOOM = CONFIG.get("sprite_min_zoom")
 MARGIN = CONFIG["margin"]
 MIN_ZOOM_MARGIN = CONFIG.get("min_zoom_margin", MARGIN)
-SEA_POINT = COASTS.get(PART) if SHARED else CONFIG.get("sea_point")
 MAX_FILES = 20_000
 HALF_WORLD = math.pi * 6378137
 SIZE = 512
@@ -92,6 +88,29 @@ def zone_secret(config):
     return f"TILE_ZONE_{zone.upper()}"
 
 
+def region_sources(region, cities):
+    """Use a city's provider list only if its primary download covers the full extract."""
+    name = region.split("/")[-1]
+    geofabrik = f"https://download.geofabrik.de/europe/{region}/{name}-latest.osm.pbf"
+    if "/" in region:
+        return [geofabrik]
+    france = f"https://download.openstreetmap.fr/extracts/europe/{region.replace('-', '_')}-latest.osm.pbf"
+    for city in cities:
+        for field in ("sources", "neighbor_sources"):
+            urls = city.get(field)
+            if urls and urls[0] in (geofabrik, france) and geofabrik in urls:
+                return urls
+    return [geofabrik, f"https://data.bbbike.org/osm/pbf/region/europe/{name}.osm.pbf"]
+
+
+def input_catalog():
+    cities = [json.loads(path.read_text()) for path in sorted(CITIES.glob("*.json"))]
+    extracts = json.loads((CITIES.parent / "lowzoom.json").read_text())["extracts"]
+    regions = {region: region_sources(region, cities) for region in extracts}
+    consumers = cities + [{"sources": urls} for urls in regions.values()]
+    return regions, consumers
+
+
 def shared_cache_keys(config, cities, month):
     # A primary source in one city can be a neighbouring extract in another.
     fields = ("sources", "neighbor_sources")
@@ -100,9 +119,17 @@ def shared_cache_keys(config, cities, month):
         urls = config.get(field)
         if urls and sum(urls == city.get(other) for city in cities for other in fields) > 1:
             keys[field] = f"map-v1-{month}-" + "|".join(urls)
-    if config.get("sea_point") and sum(bool(city.get("sea_point")) for city in cities) > 1:
+    if config.get("areas") or (config.get("sea_point") and sum(bool(city.get("sea_point")) for city in cities) > 1):
         keys["water"] = f"map-v1-{month}-water-polygons-split-3857"
     return keys
+
+
+def shared_inputs(regions, consumers, month):
+    result = []
+    for region, urls in regions.items():
+        keys = shared_cache_keys({"sources": urls}, consumers, month)
+        result.append({"name": region.split("/")[-1], "urls": urls, "key": keys.get("sources", "")})
+    return result
 
 
 def check_config():
@@ -127,8 +154,8 @@ def check_config():
     if not (south <= lat <= north and west <= lon <= east):
         raise ValueError(f"Land point outside {CITY}")
     # A coastal tile may only be present in the lowest zoom's margin.
-    if SEA_POINT:
-        x, y = xyz(SEA_POINT, ZOOMS.start)
+    for point in SEA_POINTS:
+        x, y = xyz(point, ZOOMS.start)
         left, top, right, bottom = coverage(ZOOMS.start)
         if not (left <= x <= right and top <= y <= bottom):
             raise ValueError(f"Sea point outside rendered tiles for {CITY}")
@@ -140,7 +167,7 @@ def check_config():
 
 def asset_coordinates(zoom):
     if SHARED:
-        return sorted(SELECTED.get(zoom, ()))
+        return sorted(ALL_TILES.get(zoom, ()))
     left, top, right, bottom = asset_bounds(zoom)
     return [(x, y) for x in range(left, right + 1) for y in range(top, bottom + 1)]
 
@@ -167,7 +194,7 @@ def extent(zoom, x, y, columns=BLOCK, rows=BLOCK):
 
 def extract_extent():
     if SHARED:
-        return lowzoom.projected_extent(SELECTED, extent)
+        return lowzoom.projected_extent(ALL_TILES, extent)
     # The lowest zoom includes the largest border and Mapnik buffer.
     left, top, right, bottom = bounds(ZOOMS.start, MARGIN)
     return extent(ZOOMS.start, left, top, right - left + 1, bottom - top + 1)
@@ -189,12 +216,13 @@ def import_ocean():
         "-spat", *map(str, extract_extent()), "-a_srs", "EPSG:3857", "-nlt", "PROMOTE_TO_MULTI",
         "-nln", "water_polygons", "-lco", "GEOMETRY_NAME=way",
     ], check=True)
-    lat, lon = map(float, SEA_POINT)
-    check = ("SELECT EXISTS (SELECT FROM water_polygons WHERE ST_Intersects(way, "
-             f"ST_Transform(ST_SetSRID(ST_Point({lon}, {lat}), 4326), 3857)))")
-    result = subprocess.check_output(["psql", "-XAt", "-d", "gis", "-c", check], text=True)
-    if result.strip() != "t":
-        raise ValueError(f"Missing ocean coverage at {SEA_POINT} for {CITY}")
+    for point in SEA_POINTS:
+        lat, lon = map(float, point)
+        check = ("SELECT EXISTS (SELECT FROM water_polygons WHERE ST_Intersects(way, "
+                 f"ST_Transform(ST_SetSRID(ST_Point({lon}, {lat}), 4326), 3857)))")
+        result = subprocess.check_output(["psql", "-XAt", "-d", "gis", "-c", check], text=True)
+        if result.strip() != "t":
+            raise ValueError(f"Missing ocean coverage at {point} for {CITY}")
 
 
 def patch_layer_query(style, layer, original, replacement):
@@ -212,7 +240,7 @@ def load_style():
     patch_layer_query(style, "placenames-small", "'quarter', 'neighbourhood'",
                       "CASE WHEN !scale_denominator! >= 5000 THEN 'quarter' ELSE 'neighbourhood' END")
     skipped = {"icesheet-poly", "icesheet-outlines", "necountries"}
-    if SEA_POINT:
+    if SEA_POINTS:
         # Use the same detailed polygons for Carto's low-zoom ocean layer.
         if style.find("Layer[@name='ocean']") is None:
             raise ValueError("Missing Carto ocean layer")
@@ -229,7 +257,7 @@ def load_style():
 def render(output):
     import mapnik
 
-    if SEA_POINT:
+    if SEA_POINTS:
         import_ocean()
 
     side = BLOCK * SIZE + 2 * BUFFER
@@ -237,9 +265,7 @@ def render(output):
     canvas = mapnik.Map(side, side)
     mapnik.load_map_from_string(canvas, load_style(), False, str(Path.cwd()))
     started = time.monotonic()
-    if SHARED and not PART:
-        raise ValueError("A shared render requires a batch and part")
-    has_detail = False
+    detail = defaultdict(set)
     for z in ZOOMS:
         if LAND_POINT:
             sample_x, sample_y = xyz(LAND_POINT, z)
@@ -261,14 +287,14 @@ def render(output):
                 dx = BUFFER + (x * scale - left) * SIZE
                 dy = BUFFER + (y * scale - top) * SIZE
                 tile = image.view(dx, dy, pixels, pixels)
-                if SHARED and not has_detail:
-                    has_detail = not tile.is_solid()
+                if SHARED and not tile.is_solid():
+                    detail[z].add((x, y))
                 tile.save(str(path), "png8")
 
     if SHARED:
-        if not has_detail:
-            raise ValueError(f"No detail in {PART}")
-        return
+        for slug, area in AREAS.items():
+            if not any(coords & detail[z] for z, coords in area.items()):
+                raise ValueError(f"No detail in {slug}")
 
     # The container cgroup includes both the import and PostgreSQL during rendering.
     peak = Path("/sys/fs/cgroup/memory.peak")
@@ -284,7 +310,7 @@ def render(output):
 def package(output):
     root = output / "tiles"
     metrics = root / "render.json"
-    stats = {"city": CITY} if SHARED else json.loads(metrics.read_text())
+    stats = json.loads(metrics.read_text())
     if stats["city"] != CITY:
         raise ValueError(f"Expected rendered tiles for {CITY}")
     counts = {}
@@ -307,45 +333,37 @@ def package(output):
                  pixels_per_side_by_zoom={z: SIZE * span(z) for z in ZOOMS},
                  total_png_bytes=total, average_png_bytes=round(total / count))
     (output / "statistics.json").write_text(json.dumps(stats, indent=2) + "\n")
-    if not SHARED:
-        metrics.unlink()
+    metrics.unlink()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("plan")
-    for action in ("render", "package", "extracts"):
+    for action in ("render", "package"):
         command = commands.add_parser(action)
         command.add_argument("output", type=Path)
     args = parser.parse_args()
     count = check_config()
-    if args.action == "extracts":
-        lowzoom.write_extracts(args.output, BATCHES[BATCH], extent, extract_bbox)
-    elif args.action == "plan" and SHARED:
-        print(f"{count:,} individual PNGs across {len(BATCHES)} batches")
-        with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
-            print("batches=" + json.dumps(list(BATCHES)), file=stream)
-            if BATCH:
-                print(f"coastal={str(bool(COASTS)).lower()}", file=stream)
-                if COASTS:
-                    boxes = [lowzoom.projected_extent(BATCHES[BATCH][part], extent) for part in COASTS]
-                    box = (min(b[0] for b in boxes), min(b[1] for b in boxes),
-                           max(b[2] for b in boxes), max(b[3] for b in boxes))
-                    print("bbox=" + ",".join(map(str, extract_bbox(box))), file=stream)
-                    print("water_cache=map-v1-" + datetime.now(timezone.utc).strftime("%Y-%m")
-                          + "-water-polygons-split-3857", file=stream)
-    elif args.action == "plan":
+    if args.action == "plan":
+        month = datetime.now(timezone.utc).strftime("%Y-%m")
+        regions, consumers = input_catalog()
         print(f"{CITY} · {count:,} PNGs at z{ZOOMS.start}–{ZOOMS.stop - 1}")
-        cities = [json.loads(path.read_text()) for path in CITIES.glob("*.json")]
-        keys = shared_cache_keys(CONFIG, cities, datetime.now(timezone.utc).strftime("%Y-%m"))
+        keys = shared_cache_keys(CONFIG, consumers, month)
+        if SHARED:
+            work = Path(os.environ["RUNNER_TEMP"]) / "lowzoom"
+            work.mkdir(exist_ok=True)
+            inputs = shared_inputs(regions, consumers, month)
+            (work / "inputs.json").write_text(json.dumps(inputs))
+            boxes = lowzoom.coverage_geojson(AREAS, extent, extract_bbox)
+            (work / "coverage.geojson").write_text(json.dumps(boxes))
+            keys.update({i["name"].replace("-", "_"): i["key"] for i in inputs if i["key"]})
         with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
             print("bbox=" + ",".join(map(str, extract_bbox())), file=stream)
-            print(f"coastal={str(bool(SEA_POINT)).lower()}", file=stream)
+            print(f"coastal={str(bool(SEA_POINTS)).lower()}", file=stream)
             print(f"neighbor={str(bool(CONFIG.get('neighbor_sources'))).lower()}", file=stream)
             for field, key in keys.items():
                 print(f"{field}_cache={key}", file=stream)
-            print("zone_secret=" + zone_secret(CONFIG), file=stream)
     elif args.action == "render":
         render(args.output)
     else:

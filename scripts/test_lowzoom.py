@@ -1,4 +1,4 @@
-"""Checks for the shared Worker and sparse tile batches."""
+"""Checks for the shared Worker and sparse coverage."""
 
 import json
 import os
@@ -18,13 +18,12 @@ class LowZoomTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.config = json.loads((tiles.CITIES.parent / "lowzoom.json").read_text())
-        cls.batches, cls.coords = lowzoom.plan(cls.config, tiles.CITIES)
+        cls.areas, cls.coords = lowzoom.plan(cls.config, tiles.CITIES)
 
     def test_unique_individual_tiles_under_the_worker_limit(self):
-        assigned = [(z, x, y) for parts in self.batches.values() for part in parts.values()
-                    for z, coords in part.items() for x, y in coords]
-        self.assertEqual(len(assigned), len(set(assigned)))
-        self.assertEqual(set(assigned), {(z, x, y) for z, coords in self.coords.items() for x, y in coords})
+        assigned = {(z, x, y) for area in self.areas.values()
+                    for z, coords in area.items() for x, y in coords}
+        self.assertEqual(assigned, {(z, x, y) for z, coords in self.coords.items() for x, y in coords})
         self.assertEqual({z: len(coords) for z, coords in self.coords.items()},
                          {9: 66, 10: 167, 11: 1081, 12: 3089, 13: 10263})
         self.assertLess(len(assigned), tiles.MAX_FILES)
@@ -39,32 +38,51 @@ class LowZoomTest(unittest.TestCase):
         self.assertNotIn(lowzoom.xyz((50.45, 30.52), 9), self.coords[9])
         # One city has a dedicated Worker. Another needs the same XYZ.
         area = {"min_zoom": 11, "north_west": [50.85, 30.5], "south_east": [50.7, 30.6]}
-        config = {"min_zoom": 11, "max_zoom": 11, "margin": 0, "batches": {
-            "test": {"areas": {"first": dict(area, exclude=["city"]), "second": area}},
+        config = {"min_zoom": 11, "max_zoom": 11, "margin": 0, "areas": {
+            "first": dict(area, exclude=["city"]), "second": area,
         }}
         with TemporaryDirectory() as folder:
             Path(folder, "city.json").write_text(json.dumps(dict(area, max_zoom=11, margin=0)))
-            parts, coords = lowzoom.plan(config, Path(folder))
-        self.assertEqual(set(parts["test"]), {"second"})
-        self.assertEqual(set(parts["test"]["second"][11]), coords[11])
+            areas, coords = lowzoom.plan(config, Path(folder))
+        self.assertEqual(set(areas), {"second"})
+        self.assertEqual(areas["second"][11], coords[11])
 
-    def test_bounded_imports_cover_the_assigned_tiles_and_buffer(self):
-        for parts in self.batches.values():
-            for name, part in parts.items():
-                with self.subTest(part=name):
-                    west, south, east, north = lowzoom.projected_extent(part, tiles.extent)
-                    self.assertLess(east - west, 250000)
-                    self.assertLess(north - south, 250000)
-                    for z, coords in part.items():
-                        for x, y in coords:
-                            l, t, r, b = tiles.extent(z, x, y, 1, 1)
-                            self.assertTrue(west <= l + 1e-6 and south <= t + 1e-6)
-                            self.assertTrue(east >= r - 1e-6 and north >= b - 1e-6)
+    def test_clip_boxes_cover_each_tile_and_its_label_buffer(self):
+        coverage = lowzoom.coverage_geojson(self.areas, tiles.extent, tiles.extract_bbox)
+        self.assertEqual(len(coverage["features"]), len(self.config["areas"]))
+        for feature in coverage["features"]:
+            slug = feature["properties"]["city"]
+            ring = feature["geometry"]["coordinates"][0]
+            (west, south), (east, north) = ring[0], ring[2]
+            for z, coords in self.areas[slug].items():
+                for x, y in coords:
+                    w, s, e, n = tiles.extract_bbox(tiles.extent(z, x, y, 1, 1))
+                    self.assertTrue(west <= w + 1e-8 and south <= s + 1e-8)
+                    self.assertTrue(east >= e - 1e-8 and north >= n - 1e-8)
 
-    def test_shared_package_rejects_a_missing_batch(self):
+    def test_shared_country_keys_match_city_downloads(self):
+        regions, consumers = tiles.input_catalog()
+        inputs = tiles.shared_inputs(regions, consumers, "2026-12")
+        keys = {item["name"]: item["key"] for item in inputs}
+        self.assertEqual(len(keys), len(self.config["extracts"]))
+        for country, city, field in [
+            ("moldova", "chisinau", "sources"), ("romania", "iasi", "sources"),
+            ("slovakia", "uzhhorod", "neighbor_sources"), ("hungary", "budapest", "sources"),
+            ("lithuania", "vilnius", "sources"), ("czech-republic", "prague", "sources"),
+        ]:
+            config = json.loads((tiles.CITIES / f"{city}.json").read_text())
+            self.assertEqual(keys[country], tiles.shared_cache_keys(config, consumers, "2026-12")[field])
+        self.assertEqual(keys["ukraine"], "")
+        self.assertNotIn("oblast", regions["ukraine"][0])
+        self.assertEqual(keys["malopolskie"], "")
+
+    def test_shared_package_rejects_a_missing_tile(self):
         with (TemporaryDirectory() as folder, patch.object(tiles, "SHARED", True),
-              patch.object(tiles, "SELECTED", {11: {(1200, 689)}}, create=True),
+              patch.object(tiles, "ALL_TILES", {11: {(1200, 689)}}, create=True),
               patch.object(tiles, "ZOOMS", [11])):
+            root = Path(folder) / "tiles"
+            root.mkdir()
+            (root / "render.json").write_text(json.dumps({"city": tiles.CITY}))
             with self.assertRaises(FileNotFoundError):
                 tiles.package(Path(folder))
 

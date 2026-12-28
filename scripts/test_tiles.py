@@ -53,12 +53,12 @@ class ZoneTest(unittest.TestCase):
             chisinau.zone_secret({"zone": "typo"})
 
     def test_route_uses_city_and_selected_suffix(self):
-        with patch.dict(os.environ, TILE_ZONE="maps.example.org"):
-            self.assertEqual(deploy.tile_host(), "osmhd-chisinau.maps.example.org")
+        with patch.dict(os.environ, TILE_ZONE_INTERNATIONAL="maps.example.org"):
+            self.assertEqual(deploy.tile_hosts(), ["osmhd-chisinau.maps.example.org"])
 
     def test_invalid_suffix_fails_before_contacting_cloudflare(self):
         for suffix in ("", "https://example.org", "example.org/tiles", ".example.org", "example..org"):
-            with (self.subTest(suffix=suffix), patch.dict(os.environ, TILE_ZONE=suffix),
+            with (self.subTest(suffix=suffix), patch.dict(os.environ, TILE_ZONE_INTERNATIONAL=suffix),
                   patch.object(deploy, "cloudflare") as api):
                 with self.assertRaisesRegex(ValueError, "TILE_ZONE_INTERNATIONAL"):
                     deploy.tile_hosts()
@@ -73,7 +73,7 @@ class DeploymentTest(unittest.TestCase):
             ("schedule", True, "skip"),
         ):
             with (self.subTest(event=event, current=current), TemporaryDirectory() as directory,
-                  patch.dict(os.environ, TILE_ZONE="maps.example.org", GITHUB_EVENT_NAME=event, GITHUB_OUTPUT=f"{directory}/output"),
+                  patch.dict(os.environ, TILE_ZONE_INTERNATIONAL="maps.example.org", GITHUB_EVENT_NAME=event, GITHUB_OUTPUT=f"{directory}/output"),
                   patch.object(deploy, "custom_domain", return_value={"enabled": True}),
                   patch.object(deploy, "active_version", return_value="v1"),
                   patch.object(deploy, "current_version", return_value=current) as check_age,

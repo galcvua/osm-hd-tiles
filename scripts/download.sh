@@ -35,6 +35,11 @@ check_nodes() {
     nodes=$(osmium fileinfo -e -g data.count.nodes "$1") && ((nodes > 0))
 }
 
+clip_source() {
+    osmium extract --polygon "$work/clip.geojson" --strategy smart "$1" \
+        --overwrite -o "$work/$name.osm.pbf"
+}
+
 extract_water() {
     local shape bounds
     shape=$(unzip -Z1 "$water_file" '*/water_polygons.shp') || return 1
@@ -75,6 +80,21 @@ case "$kind" in
             prepare_input "$source_file" extract_region "${urls[@]}"
             rm -f "$neighbor_file" "$compact_file"
         fi
+        ;;
+    extract)
+        # Save the complete source to the city cache, keeping just the clipped data locally.
+        work="$RUNNER_TEMP/lowzoom"
+        input=${EXTRACT_INPUT:-}
+        if [[ -z "$input" ]]; then
+            input=$(jq -ce --arg key "$CACHE_KEY" '.[] | select(.key == $key)' "$work/inputs.json")
+        fi
+        name=$(jq -r '.name' <<< "$input")
+        mapfile -t urls < <(jq -r '.urls[]' <<< "$input")
+        if [[ ! -s "$work/clip.geojson" ]]; then
+            ogr2ogr -f GeoJSON "$work/clip.geojson" "$work/coverage.geojson" \
+                -dialect SQLite -sql 'SELECT ST_Union(geometry) AS geometry FROM coverage'
+        fi
+        prepare_input "$source_file" clip_source "${urls[@]}"
         ;;
     water)
         prepare_input "$water_file" extract_water https://osmdata.openstreetmap.de/download/water-polygons-split-3857.zip

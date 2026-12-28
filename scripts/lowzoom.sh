@@ -1,42 +1,16 @@
 #!/usr/bin/env bash
-# One download per source in this batch, one disposable database per part.
+# Clip each source before fetching the next one. Keep original OSM IDs until the merge.
 set -euo pipefail
-source ./download-file.sh
 work="$RUNNER_TEMP/lowzoom"
-mkdir -p "$work" "$OUTPUT" "$RUNNER_TEMP/coast"
-python3 tiles.py extracts "$work"
-
-sources=()
-while read -r region; do
-    name=${region##*/}
-    file="$work/$name.osm.pbf"
-    if ! download "https://download.geofabrik.de/europe/$region/$name-latest.osm.pbf" "$file"; then
-        # BBBike's mirror is available for whole countries.
-        [[ "$region" != */* ]] || exit 1
-        download "https://data.bbbike.org/osm/pbf/region/europe/$name.osm.pbf" "$file"
+while read -r input; do
+    name=$(jq -r '.name' <<< "$input")
+    if [[ ! -s "$work/$name.osm.pbf" ]]; then
+        EXTRACT_INPUT="$input" bash download.sh extract
+        rm -f "$RUNNER_TEMP/tile-download/input.osm.pbf"
     fi
-    sources+=("$file")
-done < <(jq -r --arg batch "$BATCH" '.batches[$batch].extracts[]' ../lowzoom.json)
+done < <(jq -c '.[]' "$work/inputs.json")
 
-compact="$work/compact.osm.pbf"
-if (( ${#sources[@]} > 1 )); then
-    osmium merge --with-history "${sources[@]}" -f osh.pbf |
-        osmium time-filter -F osh.pbf - -f pbf |
-        osmium renumber -F pbf - --object-type node -o "$compact"
-else
-    osmium renumber "${sources[0]}" --object-type node -o "$compact"
-fi
-rm -- "${sources[@]}"
-
-for chunk in "$work"/extract-*.json; do
-    osmium extract --config "$chunk" --directory "$work" --strategy smart "$compact"
-    while read -r file; do
-        export PART="${file%.osm.pbf}"
-        echo "Rendering $BATCH/$PART"
-        mv "$work/$file" "$RUNNER_TEMP/region.osm.pbf"
-        bash render-container.sh
-        rm "$RUNNER_TEMP/region.osm.pbf"
-    done < <(jq -r '.extracts[].output' "$chunk")
-done
-rm "$compact"
-find "$OUTPUT/tiles" -name '*.png' -print0 | xargs -0 pngcheck -q
+osmium merge --with-history "$work"/*.osm.pbf -f osh.pbf |
+    osmium time-filter -F osh.pbf - -f pbf |
+    osmium renumber -F pbf - --object-type node -o "$RUNNER_TEMP/region.osm.pbf"
+rm -- "$work"/*.osm.pbf

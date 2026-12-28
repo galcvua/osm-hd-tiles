@@ -2,7 +2,7 @@ name: Prepare map input
 description: Validate a shared monthly download or fetch it from the configured providers.
 inputs:
   kind:
-    description: sources, neighbor_sources or water
+    description: sources, neighbor_sources, extract or water
     required: true
   cache-key:
     description: Exact monthly key, empty for inputs used by a single city
@@ -22,6 +22,7 @@ runs:
     - shell: bash
       env:
         KIND: ${{ inputs.kind }}
+        CACHE_KEY: ${{ inputs.cache-key }}
         CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
       run: bash "$GITHUB_WORKSPACE/scripts/download.sh" "$KIND"
 
