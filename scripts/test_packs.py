@@ -12,20 +12,57 @@ import packs
 
 with patch.dict(os.environ, CITY="chisinau"):
     import deploy
+    import tiles
 
 
 class PackTest(unittest.TestCase):
     def test_region_fills_only_gaps_in_city_coverage(self):
         cities = Path(__file__).resolve().parents[1] / "cities"
         config = json.loads((cities / "lviv-region.json").read_text())
-        _, coords = lowzoom.plan(dict(config, areas={"region": config}), cities)
-        sprites = {z: {(x // 2, y // 2) for x, y in points} for z, points in coords.items()}
+        areas, sprites, fixed = tiles.archive_plan("lviv-region", config, cities)
+        coords = areas["lviv-region"]
+        self.assertEqual(fixed, {})
         self.assertEqual({z: len(points) for z, points in sprites.items()}, {14: 5098, 15: 19775, 16: 77719})
         self.assertEqual(packs.minimum_files(sprites, 15), 6802)
         for city in config["exclude"]:
             worker = json.loads((cities / f"{city}.json").read_text())
             for z in coords:
                 self.assertFalse(coords[z] & lowzoom.rectangle(worker, z))
+
+    def test_prague_extends_only_high_zooms_and_keeps_all_old_files_direct(self):
+        config = json.loads((tiles.CITIES / "prague.json").read_text())
+        areas, assets, fixed = tiles.archive_plan("prague", config, tiles.CITIES)
+        core = config.copy()
+        core.pop("extended_bounds")
+        seeded = json.loads((tiles.CITIES.parent / "lowzoom.json").read_text())["areas"]["prague"]
+        old_count = 0
+        for z, points in areas["prague"].items():
+            expected = core if z <= 13 else core | seeded
+            self.assertEqual(points, lowzoom.rectangle(expected, z))
+            scale = 1 if z < 16 else 2
+            self.assertEqual(set(assets[z]), {(x // scale, y // scale) for x, y in points})
+            old = {(x // scale, y // scale) for x, y in lowzoom.rectangle(core, z)}
+            old_count += len(old)
+            if z >= config["archive_min_zoom"]:
+                self.assertEqual(fixed[z], old)
+            else:
+                self.assertTrue(old.issubset(assets[z]))
+        self.assertEqual(old_count, 15930)
+        self.assertEqual(packs.minimum_files(assets, config["archive_min_zoom"], fixed), 17794)
+
+    def test_core_file_stays_direct_even_when_a_larger_outer_file_shares_its_pack(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder = root / "tiles/17/1"
+            folder.mkdir(parents=True)
+            (folder / "1.png").write_bytes(b"core")
+            (folder / "2.png").write_bytes(b"larger outer tile")
+            (folder / "3.png").write_bytes(b"another")
+            stats = packs.package(root, {17: [(1, 1), (1, 2), (1, 3)]}, 17, 2, {17: {(1, 1)}})
+            self.assertEqual(stats["asset_count"], 2)
+            self.assertEqual((folder / "1.png").read_bytes(), b"core")
+            self.assertFalse((folder / "2.png").exists())
+            self.assertTrue((root / "packs/17/0/0.bin").is_file())
 
     def test_sparse_index_and_promotion_under_a_tight_budget(self):
         with TemporaryDirectory() as directory:

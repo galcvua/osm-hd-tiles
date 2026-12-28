@@ -9,7 +9,13 @@
   "south_east": [49.91, 14.75],
   "min_zoom": 11,
   "max_zoom": 17,
+  "extended_bounds": {
+    "min_zoom": 14,
+    "north_west": [50.35, 14.00],
+    "south_east": [49.75, 14.90]
+  },
   "sprite_min_zoom": 16,
+  "archive_min_zoom": 15,
   "margin": 1,
   "land_point": [50.0755, 14.4378]
 }

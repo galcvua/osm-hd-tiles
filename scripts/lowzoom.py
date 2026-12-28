@@ -12,12 +12,18 @@ def xyz(point, zoom):
             math.floor(n * (1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2))
 
 
+def bounds_at(area, zoom):
+    extended = area.get("extended_bounds")
+    return extended if extended and zoom >= extended["min_zoom"] else area
+
+
 def rectangle(area, zoom):
     if not area["min_zoom"] <= zoom <= area["max_zoom"]:
         return set()
     margin = area["margin"]
     if zoom == area["min_zoom"]:
         margin = area.get("min_zoom_margin", margin)
+    area = bounds_at(area, zoom)
     left, top = xyz(area["north_west"], zoom)
     right, bottom = xyz(area["south_east"], zoom)
     return {(x, y) for x in range(left - margin, right + margin + 1)

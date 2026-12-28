@@ -1,4 +1,4 @@
-"""Pack 8×8 PNG sprites per file. Offsets are shared with worker.mjs."""
+"""Pack 8×8 PNG assets per file. Offsets are shared with worker.mjs."""
 
 import struct
 from collections import Counter, defaultdict
@@ -12,9 +12,27 @@ def address(x, y):
     return x // SIDE, y // SIDE, y % SIDE * SIDE + x % SIDE
 
 
-def minimum_files(coords, start):
-    return sum(len(points) if z < start else len({address(x, y)[:2] for x, y in points})
-               for z, points in coords.items())
+def partition(coords, start, fixed):
+    # Keep previously deployed PNG URLs on the free static path, even at archive zooms.
+    direct = Counter()
+    groups = defaultdict(dict)
+    for z, points in coords.items():
+        if z < start:
+            direct[z] = len(points)
+            continue
+        protected = fixed.get(z, ()) if fixed else ()
+        for x, y in points:
+            if (x, y) in protected:
+                direct[z] += 1
+                continue
+            px, py, slot = address(x, y)
+            groups[z, px, py][slot] = (x, y)
+    return direct, groups
+
+
+def minimum_files(coords, start, fixed=None):
+    direct, groups = partition(coords, start, fixed)
+    return sum(direct.values()) + len(groups)
 
 
 def write_pack(path, slots):
@@ -41,17 +59,12 @@ def write_pack(path, slots):
         source.unlink()
 
 
-def package(output, coords, start, limit):
-    groups = defaultdict(dict)
-    direct = Counter()
-    for z, points in coords.items():
-        if z < start:
-            direct[z] = len(points)
-            continue
-        for x, y in points:
+def package(output, coords, start, limit, fixed=None):
+    direct, groups = partition(coords, start, fixed)
+    for (z, _, _), slots in groups.items():
+        for slot, (x, y) in slots.items():
             path = output / "tiles" / str(z) / str(x) / f"{y}.png"
-            px, py, slot = address(x, y)
-            groups[z, px, py][slot] = (path.stat().st_size, path)
+            slots[slot] = (path.stat().st_size, path)
 
     # Promote large sprites first if a pack could exceed the upload limit.
     candidates = []
@@ -64,7 +77,7 @@ def package(output, coords, start, limit):
             elif key[0] == start:
                 candidates.append((-slots[slot][0], key, slot))
 
-    # Reserve all archives, then use spare slots for detailed z15 sprites.
+    # Reserve all archives, then use spare slots for detailed PNGs at the first packed zoom.
     # Promoting the last sprite in a pack also frees the archive's slot.
     free = limit - sum(direct.values()) - sum(bool(slots) for slots in groups.values())
     if free < 0:

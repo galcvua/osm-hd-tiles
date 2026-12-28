@@ -31,10 +31,6 @@ else:
     SEA_POINTS = [CONFIG["sea_point"]] if CONFIG.get("sea_point") else []
     NORTH_WEST = CONFIG["north_west"]
     SOUTH_EAST = CONFIG["south_east"]
-if ARCHIVE_MIN_ZOOM is not None:
-    # Subtract the city rectangles in logical XYZ space before rounding to sprites.
-    AREAS, remaining = lowzoom.plan(dict(CONFIG, areas={CITY: CONFIG}), CITIES)
-    SPRITES = {z: sorted({(x // 2, y // 2) for x, y in points}) for z, points in remaining.items()}
 LAND_POINT = CONFIG.get("land_point")
 ZOOMS = range(CONFIG["min_zoom"], CONFIG["max_zoom"] + 1)
 SPRITE_MIN_ZOOM = CONFIG.get("sprite_min_zoom")
@@ -51,8 +47,9 @@ BUFFER = 256
 
 
 def bounds(zoom, margin):
-    left, top = xyz(NORTH_WEST, zoom)
-    right, bottom = xyz(SOUTH_EAST, zoom)
+    area = lowzoom.bounds_at(CONFIG, zoom)
+    left, top = xyz(area["north_west"], zoom)
+    right, bottom = xyz(area["south_east"], zoom)
     return left - margin, top - margin, right + margin, bottom + margin
 
 
@@ -61,8 +58,31 @@ def coverage(zoom):
     return bounds(zoom, MIN_ZOOM_MARGIN if zoom == ZOOMS.start else MARGIN)
 
 
+def sprite_span(zoom, sprite_min_zoom):
+    return 2 if sprite_min_zoom is not None and zoom >= sprite_min_zoom else 1
+
+
 def span(zoom):
-    return 2 if SPRITE_MIN_ZOOM is not None and zoom >= SPRITE_MIN_ZOOM else 1
+    return sprite_span(zoom, SPRITE_MIN_ZOOM)
+
+
+def archive_plan(city, config, cities):
+    # Subtract city coverage before rounding to physical PNG coordinates.
+    areas, remaining = lowzoom.plan(dict(config, areas={city: config}), cities)
+    assets = {}
+    fixed = {}
+    core = config.copy()
+    extended = core.pop("extended_bounds", None)
+    for z, points in remaining.items():
+        scale = sprite_span(z, config.get("sprite_min_zoom"))
+        assets[z] = sorted({(x // scale, y // scale) for x, y in points})
+        if extended and z >= config["archive_min_zoom"]:
+            fixed[z] = {(x // scale, y // scale) for x, y in lowzoom.rectangle(core, z)}
+    return areas, assets, fixed
+
+
+if ARCHIVE_MIN_ZOOM is not None:
+    AREAS, PACKED_ASSETS, FIXED = archive_plan(CITY, CONFIG, CITIES)
 
 
 def png_header(zoom):
@@ -79,7 +99,7 @@ def asset_bounds(zoom):
 
 def asset_count():
     if ARCHIVE_MIN_ZOOM is not None:
-        return sum(map(len, SPRITES.values()))
+        return sum(map(len, PACKED_ASSETS.values()))
     if SHARED:
         return sum(map(len, ALL_TILES.values()))
     count = 0
@@ -158,6 +178,12 @@ def check_config():
         raise ValueError(f"Invalid zoom range or margin for {CITY}")
     if SPRITE_MIN_ZOOM is not None and (type(SPRITE_MIN_ZOOM) is not int or SPRITE_MIN_ZOOM not in ZOOMS):
         raise ValueError(f"Invalid sprite zoom for {CITY}")
+    if extended := CONFIG.get("extended_bounds"):
+        top, left = extended["north_west"]
+        bottom, right = extended["south_east"]
+        if not (extended["min_zoom"] in ZOOMS and -85.05 <= bottom <= south < north <= top <= 85.05
+                and -180 <= left <= west < east <= right <= 180):
+            raise ValueError(f"Invalid extended bounds for {CITY}")
     if not CONFIG.get("sources") and not CONFIG.get("extracts"):
         raise ValueError(f"Missing download sources for {CITY}")
     if CONFIG.get("refresh_months", 1) < 1:
@@ -174,9 +200,9 @@ def check_config():
     count = asset_count()
     files = count
     if ARCHIVE_MIN_ZOOM is not None:
-        if SPRITE_MIN_ZOOM != ZOOMS.start or ARCHIVE_MIN_ZOOM not in ZOOMS or set(SPRITES) != set(ZOOMS):
+        if ARCHIVE_MIN_ZOOM not in ZOOMS or set(PACKED_ASSETS) != set(ZOOMS):
             raise ValueError(f"Invalid archive coverage for {CITY}")
-        files = packs.minimum_files(SPRITES, ARCHIVE_MIN_ZOOM)
+        files = packs.minimum_files(PACKED_ASSETS, ARCHIVE_MIN_ZOOM, FIXED)
     if files > MAX_FILES:
         raise ValueError(f"{CITY} requires at least {files:,} files. Reduce coverage to at most {MAX_FILES:,}.")
     return count
@@ -184,7 +210,7 @@ def check_config():
 
 def asset_coordinates(zoom):
     if ARCHIVE_MIN_ZOOM is not None:
-        return SPRITES[zoom]
+        return PACKED_ASSETS[zoom]
     if SHARED:
         return sorted(ALL_TILES.get(zoom, ()))
     left, top, right, bottom = asset_bounds(zoom)
@@ -214,6 +240,8 @@ def extent(zoom, x, y, columns=BLOCK, rows=BLOCK):
 def extract_extent():
     if SHARED:
         return lowzoom.projected_extent(ALL_TILES, extent)
+    if "extended_bounds" in CONFIG:
+        return lowzoom.projected_extent(AREAS[CITY], extent)
     # The lowest zoom includes the largest border and Mapnik buffer.
     left, top, right, bottom = bounds(ZOOMS.start, MARGIN)
     return extent(ZOOMS.start, left, top, right - left + 1, bottom - top + 1)
@@ -371,7 +399,7 @@ def package(output):
                  total_png_bytes=total, average_png_bytes=round(total / count))
     if ARCHIVE_MIN_ZOOM is not None:
         stats["png_count"] = count
-        stats.update(packs.package(output, SPRITES, ARCHIVE_MIN_ZOOM, MAX_FILES))
+        stats.update(packs.package(output, PACKED_ASSETS, ARCHIVE_MIN_ZOOM, MAX_FILES, FIXED))
     (output / "statistics.json").write_text(json.dumps(stats, indent=2) + "\n")
     metrics.unlink()
 
@@ -390,7 +418,7 @@ if __name__ == "__main__":
         regions, consumers = input_catalog()
         print(f"{CITY} · {count:,} PNGs at z{ZOOMS.start}–{ZOOMS.stop - 1}")
         if ARCHIVE_MIN_ZOOM is not None:
-            minimum = packs.minimum_files(SPRITES, ARCHIVE_MIN_ZOOM)
+            minimum = packs.minimum_files(PACKED_ASSETS, ARCHIVE_MIN_ZOOM, FIXED)
             print(f"{minimum:,} assets before promoting individual sprites, limit {MAX_FILES:,}")
         keys = shared_cache_keys(CONFIG, consumers, month)
         if CONFIG.get("extracts"):
@@ -404,6 +432,7 @@ if __name__ == "__main__":
         with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
             print("bbox=" + ",".join(map(str, extract_bbox())), file=stream)
             print(f"coastal={str(bool(SEA_POINTS)).lower()}", file=stream)
+            print(f"archives={str(ARCHIVE_MIN_ZOOM is not None).lower()}", file=stream)
             print(f"merge={str(bool(CONFIG.get('extracts'))).lower()}", file=stream)
             print(f"neighbor={str(bool(CONFIG.get('neighbor_sources'))).lower()}", file=stream)
             for field, key in keys.items():

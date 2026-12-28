@@ -63,13 +63,13 @@ jobs:
       - name: Test renderer
         run: python3 -m unittest
 
-      - name: Test archive reader
-        if: env.CITY == 'lviv-region'
-        run: node --test test-worker.mjs
-
       - name: Check tile coverage and asset count
         id: coverage
         run: python3 tiles.py plan
+
+      - name: Test archive reader
+        if: steps.coverage.outputs.archives == 'true'
+        run: node --test test-worker.mjs
 
       - name: Check the standalone Worker
         id: plan
@@ -183,7 +183,7 @@ jobs:
         run: npm install --prefix "$RUNNER_TEMP/cloudflare" --no-audit --no-fund wrangler@4.174.0
 
       - name: Publish verified retina tiles
-        timeout-minutes: ${{ env.CITY == 'lviv-region' && 45 || 10 }}
+        timeout-minutes: ${{ steps.coverage.outputs.archives == 'true' && 45 || 10 }}
         if: steps.plan.outputs.action == 'deploy'
         env: *cloudflare
         run: python3 deploy.py publish
