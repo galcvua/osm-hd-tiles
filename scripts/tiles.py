@@ -92,15 +92,17 @@ def region_sources(region, cities):
     """Use a city's provider list only if its primary download covers the full extract."""
     name = region.split("/")[-1]
     geofabrik = f"https://download.geofabrik.de/europe/{region}/{name}-latest.osm.pbf"
-    if "/" in region:
-        return [geofabrik]
+    bbbike = f"https://data.bbbike.org/osm/pbf/region/europe/{region}.osm.pbf"
     france = f"https://download.openstreetmap.fr/extracts/europe/{region.replace('-', '_')}-latest.osm.pbf"
     for city in cities:
         for field in ("sources", "neighbor_sources"):
             urls = city.get(field)
             if urls and urls[0] in (geofabrik, france) and geofabrik in urls:
                 return urls
-    return [geofabrik, f"https://data.bbbike.org/osm/pbf/region/europe/{name}.osm.pbf"]
+    # Preserve the country directory for state and province extracts.
+    if region.startswith("poland/"):
+        return [bbbike, france, geofabrik]
+    return [bbbike, geofabrik]
 
 
 def input_catalog():

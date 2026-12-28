@@ -65,7 +65,7 @@ prepare_input() {
         fi
         echo "::warning::Could not download or extract $url"
     done
-    echo "::error::No usable map extract in $kind for $CITY."
+    echo "::error::No usable map extract for $CITY (${name:-$kind})."
     return 1
 }
 

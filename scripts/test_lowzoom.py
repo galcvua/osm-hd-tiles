@@ -76,6 +76,18 @@ class LowZoomTest(unittest.TestCase):
         self.assertNotIn("oblast", regions["ukraine"][0])
         self.assertEqual(keys["malopolskie"], "")
 
+    def test_every_extract_has_a_source_outside_geofabrik(self):
+        regions, _ = tiles.input_catalog()
+        for region in self.config["extracts"]:
+            with self.subTest(region=region):
+                urls = regions[region]
+                self.assertTrue(any("download.geofabrik.de/" not in url for url in urls))
+                if "/" in region:
+                    self.assertEqual(urls[0], f"https://data.bbbike.org/osm/pbf/region/europe/{region}.osm.pbf")
+                    self.assertGreaterEqual(len(urls), 2)
+        self.assertIn("https://download.openstreetmap.fr/extracts/europe/poland/kujawsko_pomorskie-latest.osm.pbf",
+                      regions["poland/kujawsko-pomorskie"])
+
     def test_shared_package_rejects_a_missing_tile(self):
         with (TemporaryDirectory() as folder, patch.object(tiles, "SHARED", True),
               patch.object(tiles, "ALL_TILES", {11: {(1200, 689)}}, create=True),
