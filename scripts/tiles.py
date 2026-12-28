@@ -13,19 +13,31 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
+import lowzoom
+from lowzoom import xyz
+
 CITY = os.environ["CITY"]
 if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", CITY):
     raise ValueError("Invalid city slug")
 CITIES = Path(__file__).resolve().parents[1] / "cities"
-CONFIG = json.loads((CITIES / f"{CITY}.json").read_text())
-NORTH_WEST = CONFIG["north_west"]
-SOUTH_EAST = CONFIG["south_east"]
-LAND_POINT = CONFIG["land_point"]
+SHARED = CITY == "lowzoom"
+CONFIG = json.loads((CITIES.parent / "lowzoom.json" if SHARED else CITIES / f"{CITY}.json").read_text())
+BATCH = os.environ.get("BATCH")
+PART = os.environ.get("PART")
+if SHARED:
+    BATCHES, ALL_TILES = lowzoom.plan(CONFIG, CITIES)
+    SELECTED = BATCHES[BATCH][PART] if PART else ALL_TILES
+    COASTS = {slug: area["sea_point"] for slug, area in CONFIG["batches"][BATCH]["areas"].items()
+              if "sea_point" in area} if BATCH else {}
+else:
+    NORTH_WEST = CONFIG["north_west"]
+    SOUTH_EAST = CONFIG["south_east"]
+LAND_POINT = CONFIG.get("land_point")
 ZOOMS = range(CONFIG["min_zoom"], CONFIG["max_zoom"] + 1)
 SPRITE_MIN_ZOOM = CONFIG.get("sprite_min_zoom")
 MARGIN = CONFIG["margin"]
 MIN_ZOOM_MARGIN = CONFIG.get("min_zoom_margin", MARGIN)
-SEA_POINT = CONFIG.get("sea_point")
+SEA_POINT = COASTS.get(PART) if SHARED else CONFIG.get("sea_point")
 MAX_FILES = 20_000
 HALF_WORLD = math.pi * 6378137
 SIZE = 512
@@ -34,13 +46,6 @@ INDEXED_FORMATS = {bytes((depth, 3)) for depth in (1, 2, 4, 8)}
 SCALE = 2
 BLOCK = 4
 BUFFER = 256
-
-
-def xyz(point, zoom):
-    lat, lon = point
-    n = 2 ** zoom
-    return (math.floor(n * (lon + 180) / 360),
-            math.floor(n * (1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2))
 
 
 def bounds(zoom, margin):
@@ -71,6 +76,8 @@ def asset_bounds(zoom):
 
 
 def asset_count():
+    if SHARED:
+        return sum(map(len, ALL_TILES.values()))
     count = 0
     for zoom in ZOOMS:
         left, top, right, bottom = asset_bounds(zoom)
@@ -99,6 +106,11 @@ def shared_cache_keys(config, cities, month):
 
 
 def check_config():
+    if SHARED:
+        count = asset_count()
+        if not 0 < count <= MAX_FILES or SPRITE_MIN_ZOOM is not None:
+            raise ValueError(f"Expected 1–{MAX_FILES:,} individual low-zoom PNGs, got {count:,}")
+        return count
     north, west = NORTH_WEST
     south, east = SOUTH_EAST
     if not (-85.05 <= south < north <= 85.05 and -180 <= west < east <= 180):
@@ -127,6 +139,8 @@ def check_config():
 
 
 def asset_coordinates(zoom):
+    if SHARED:
+        return sorted(SELECTED.get(zoom, ()))
     left, top, right, bottom = asset_bounds(zoom)
     return [(x, y) for x in range(left, right + 1) for y in range(top, bottom + 1)]
 
@@ -152,13 +166,15 @@ def extent(zoom, x, y, columns=BLOCK, rows=BLOCK):
 
 
 def extract_extent():
+    if SHARED:
+        return lowzoom.projected_extent(SELECTED, extent)
     # The lowest zoom includes the largest border and Mapnik buffer.
     left, top, right, bottom = bounds(ZOOMS.start, MARGIN)
     return extent(ZOOMS.start, left, top, right - left + 1, bottom - top + 1)
 
 
-def extract_bbox():
-    west, south, east, north = extract_extent()
+def extract_bbox(box=None):
+    west, south, east, north = box or extract_extent()
 
     def latitude(y):
         return math.degrees(math.atan(math.sinh(y * math.pi / HALF_WORLD)))
@@ -221,8 +237,12 @@ def render(output):
     canvas = mapnik.Map(side, side)
     mapnik.load_map_from_string(canvas, load_style(), False, str(Path.cwd()))
     started = time.monotonic()
+    if SHARED and not PART:
+        raise ValueError("A shared render requires a batch and part")
+    has_detail = False
     for z in ZOOMS:
-        sample_x, sample_y = xyz(LAND_POINT, z)
+        if LAND_POINT:
+            sample_x, sample_y = xyz(LAND_POINT, z)
         scale = span(z)
         pixels = scale * SIZE
         groups = metatiles(z)
@@ -231,7 +251,7 @@ def render(output):
             canvas.zoom_to_box(mapnik.Box2d(*extent(z, left, top)))
             image = mapnik.Image(side, side)
             mapnik.render(canvas, image, SCALE)
-            if left <= sample_x < left + BLOCK and top <= sample_y < top + BLOCK:
+            if LAND_POINT and left <= sample_x < left + BLOCK and top <= sample_y < top + BLOCK:
                 sample = image.view(BUFFER + (sample_x - left) * SIZE, BUFFER + (sample_y - top) * SIZE, SIZE, SIZE)
                 if sample.is_solid():
                     raise ValueError(f"Blank tile at {LAND_POINT} at z{z}")
@@ -240,7 +260,15 @@ def render(output):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 dx = BUFFER + (x * scale - left) * SIZE
                 dy = BUFFER + (y * scale - top) * SIZE
-                image.view(dx, dy, pixels, pixels).save(str(path), "png8")
+                tile = image.view(dx, dy, pixels, pixels)
+                if SHARED and not has_detail:
+                    has_detail = not tile.is_solid()
+                tile.save(str(path), "png8")
+
+    if SHARED:
+        if not has_detail:
+            raise ValueError(f"No detail in {PART}")
+        return
 
     # The container cgroup includes both the import and PostgreSQL during rendering.
     peak = Path("/sys/fs/cgroup/memory.peak")
@@ -256,7 +284,7 @@ def render(output):
 def package(output):
     root = output / "tiles"
     metrics = root / "render.json"
-    stats = json.loads(metrics.read_text())
+    stats = {"city": CITY} if SHARED else json.loads(metrics.read_text())
     if stats["city"] != CITY:
         raise ValueError(f"Expected rendered tiles for {CITY}")
     counts = {}
@@ -279,19 +307,35 @@ def package(output):
                  pixels_per_side_by_zoom={z: SIZE * span(z) for z in ZOOMS},
                  total_png_bytes=total, average_png_bytes=round(total / count))
     (output / "statistics.json").write_text(json.dumps(stats, indent=2) + "\n")
-    metrics.unlink()
+    if not SHARED:
+        metrics.unlink()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("plan")
-    for action in ("render", "package"):
+    for action in ("render", "package", "extracts"):
         command = commands.add_parser(action)
         command.add_argument("output", type=Path)
     args = parser.parse_args()
     count = check_config()
-    if args.action == "plan":
+    if args.action == "extracts":
+        lowzoom.write_extracts(args.output, BATCHES[BATCH], extent, extract_bbox)
+    elif args.action == "plan" and SHARED:
+        print(f"{count:,} individual PNGs across {len(BATCHES)} batches")
+        with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+            print("batches=" + json.dumps(list(BATCHES)), file=stream)
+            if BATCH:
+                print(f"coastal={str(bool(COASTS)).lower()}", file=stream)
+                if COASTS:
+                    boxes = [lowzoom.projected_extent(BATCHES[BATCH][part], extent) for part in COASTS]
+                    box = (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                           max(b[2] for b in boxes), max(b[3] for b in boxes))
+                    print("bbox=" + ",".join(map(str, extract_bbox(box))), file=stream)
+                    print("water_cache=map-v1-" + datetime.now(timezone.utc).strftime("%Y-%m")
+                          + "-water-polygons-split-3857", file=stream)
+    elif args.action == "plan":
         print(f"{CITY} · {count:,} PNGs at z{ZOOMS.start}–{ZOOMS.stop - 1}")
         cities = [json.loads(path.read_text()) for path in CITIES.glob("*.json")]
         keys = shared_cache_keys(CONFIG, cities, datetime.now(timezone.utc).strftime("%Y-%m"))

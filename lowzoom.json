@@ -1,0 +1,89 @@
+{
+  "refresh_months": 3,
+  "min_zoom": 9,
+  "max_zoom": 13,
+  "margin": 1,
+  "batches": {
+    "ukraine": {
+      "extracts": ["ukraine"],
+      "areas": {
+        "kyiv": {"min_zoom": 11, "north_west": [50.65, 30.2], "south_east": [50.2, 30.9]},
+        "bilatserkva": {"min_zoom": 11, "north_west": [49.934, 29.983], "south_east": [49.719, 30.284]},
+        "cherkasy": {"min_zoom": 11, "north_west": [49.7, 31.8], "south_east": [49.18, 32.2]},
+        "chernihiv": {"min_zoom": 11, "north_west": [51.57, 31.15], "south_east": [51.43, 31.43]},
+        "konotop": {"min_zoom": 12, "north_west": [51.285, 33.135], "south_east": [51.195, 33.275]},
+        "zp": {"min_zoom": 11, "north_west": [47.93, 35.02], "south_east": [47.74, 35.29]},
+        "zhytomyr": {"min_zoom": 11, "north_west": [50.35, 28.5], "south_east": [50.17, 28.8]},
+        "khmelnytskyi": {"min_zoom": 12, "north_west": [49.49, 26.82], "south_east": [49.35, 27.09]},
+        "rivne": {"min_zoom": 12, "north_west": [50.7, 26.1], "south_east": [50.53, 26.37]},
+        "lutsk": {"min_zoom": 11, "north_west": [50.9, 25.02], "south_east": [50.68, 25.5]}
+      }
+    },
+    "carpathians": {
+      "partition_zoom": 8,
+      "extracts": ["ukraine", "poland/lubelskie", "poland/podkarpackie", "poland/malopolskie", "poland/swietokrzyskie", "poland/mazowieckie", "slovakia", "hungary", "romania", "moldova"],
+      "areas": {
+        "lviv-region": {"min_zoom": 9, "north_west": [50.75, 22.5], "south_east": [48.55, 25.6], "exclude": ["lviv", "stryi"]},
+        "rzeszow": {"min_zoom": 9, "north_west": [50.39, 21.65], "south_east": [49.78, 22.66]},
+        "volodymyr": {"min_zoom": 11, "north_west": [50.93, 24.13], "south_east": [50.76, 24.4]},
+        "if": {"min_zoom": 11, "north_west": [49.0, 24.6], "south_east": [48.845, 24.815]},
+        "mukachevo": {"min_zoom": 12, "north_west": [48.49, 22.61], "south_east": [48.38, 22.82]},
+        "uzhhorod": {"min_zoom": 11, "north_west": [48.655, 22.22], "south_east": [48.572, 22.363], "exclude": ["uzhhorod"]}
+      }
+    },
+    "black-sea": {
+      "extracts": ["romania", "moldova", "ukraine"],
+      "areas": {
+        "chisinau": {"min_zoom": 10, "north_west": [47.12, 28.62], "south_east": [46.9, 29.02], "exclude": ["chisinau"]},
+        "balti": {"min_zoom": 11, "north_west": [47.81, 27.76], "south_east": [47.69, 28.04], "exclude": ["balti"]},
+        "botosani": {"min_zoom": 12, "north_west": [47.78, 26.59], "south_east": [47.72, 26.69]},
+        "constanta": {"sea_point": [44.17, 28.8], "min_zoom": 11, "north_west": [44.35, 28.54], "south_east": [44.1, 28.72]}
+      }
+    },
+    "poland": {
+      "extracts": ["poland/lodzkie", "poland/wielkopolskie", "poland/kujawsko-pomorskie", "poland/malopolskie", "poland/slaskie", "poland/swietokrzyskie"],
+      "areas": {
+        "poznan": {"min_zoom": 11, "north_west": [52.61, 16.48], "south_east": [52.12, 17.33]},
+        "lodz": {"min_zoom": 11, "north_west": [51.93, 19.18], "south_east": [51.62, 19.79]},
+        "krakow": {"min_zoom": 11, "north_west": [50.27, 19.55], "south_east": [49.88, 20.38]}
+      }
+    },
+    "baltic": {
+      "extracts": ["poland/pomorskie", "poland/zachodniopomorskie", "germany/mecklenburg-vorpommern", "germany/brandenburg"],
+      "areas": {
+        "gdansk": {"sea_point": [54.5, 18.85], "min_zoom": 11, "north_west": [54.48, 18.35], "south_east": [54.25, 18.95]},
+        "szczecin": {"sea_point": [53.77, 14.4], "min_zoom": 11, "north_west": [53.65, 14.2], "south_east": [53.2, 14.9]}
+      }
+    },
+    "lithuania": {
+      "extracts": ["lithuania"],
+      "areas": {
+        "vilnius": {"min_zoom": 11, "north_west": [55.056513, 24.697791], "south_east": [54.382323, 25.865089], "exclude": ["vilnius"]}
+      }
+    },
+    "czechia": {
+      "extracts": ["czech-republic"],
+      "areas": {
+        "prague": {"min_zoom": 11, "north_west": [50.35, 14.0], "south_east": [49.75, 14.9], "exclude": ["prague"]}
+      }
+    },
+    "danube": {
+      "extracts": ["hungary", "slovakia"],
+      "areas": {
+        "budapest": {"min_zoom": 11, "north_west": [47.72, 18.75], "south_east": [47.24, 19.4], "exclude": ["budapest"]}
+      }
+    },
+    "croatia": {
+      "extracts": ["croatia", "slovenia"],
+      "areas": {
+        "zagreb": {"min_zoom": 11, "north_west": [46.0, 15.65], "south_east": [45.55, 16.3]}
+      }
+    },
+    "bulgaria": {
+      "extracts": ["bulgaria", "serbia"],
+      "areas": {
+        "sofia": {"min_zoom": 11, "north_west": [42.9, 23.1], "south_east": [42.5, 23.6]}
+      }
+    }
+  }
+}

@@ -77,12 +77,7 @@ jobs:
 
       - name: Free disk space for the map import
         if: steps.plan.outputs.action == 'deploy' && runner.environment == 'github-hosted'
-        run: |
-          echo "Disk space before cleanup"
-          df -h /
-          sudo rm -rf -- /usr/local/lib/android/sdk /usr/local/.ghcup /usr/share/dotnet /usr/share/swift
-          echo "Disk space after cleanup"
-          df -h /
+        run: bash free-space.sh
 
       - name: Prepare map tools
         if: steps.plan.outputs.action == 'deploy'
@@ -121,16 +116,7 @@ jobs:
 
       - name: Import map data and render retina tiles
         if: steps.plan.outputs.action == 'deploy'
-        run: |
-          docker run --rm --network none --env CITY \
-            --shm-size=512m --entrypoint bash \
-            --hostname osm-tiles --add-host osm-tiles:127.0.0.1 \
-            -v "$RUNNER_TEMP/region.osm.pbf:/data/region.osm.pbf:ro" \
-            -v "$RUNNER_TEMP/coast:/coast:ro" \
-            -v "$PWD:/job/scripts:ro" \
-            -v "$GITHUB_WORKSPACE/cities:/job/cities:ro" \
-            -v "$OUTPUT:/output" \
-            "$IMAGE" /job/scripts/render.sh "$(id -u):$(id -g)"
+        run: bash render-container.sh
 
       - name: Verify PNG8 tiles
         if: steps.plan.outputs.action == 'deploy'

@@ -7,20 +7,9 @@ water_file="$RUNNER_TEMP/tile-download/water.zip"
 neighbor_file="$RUNNER_TEMP/neighbor.osm.pbf"
 compact_file="$RUNNER_TEMP/compact.osm.pbf"
 config="$(dirname "$0")/../cities/$CITY.json"
-needs_neighbor=$(jq 'has("neighbor_sources")' "$config")
 
-download() {
-    local url=$1 target=$2 start=$SECONDS
-    # Different providers publish different snapshots. Never resume a previous source.
-    rm -f -- "$target" "$target.aria2" || return 1
-    echo "Downloading $url"
-    timeout 1800 aria2c --no-conf --dir="${target%/*}" --out="${target##*/}" \
-        --split=4 --max-connection-per-server=4 --min-split-size=8M \
-        --auto-file-renaming=false --file-allocation=none --connect-timeout=15 \
-        --timeout=60 --max-tries=4 --retry-wait=5 --summary-interval=30 \
-        --show-console-readout=false --enable-color=false "$url" || return 1
-    echo "Downloaded ${target##*/} in $((SECONDS - start))s"
-}
+# shellcheck source=download-file.sh
+source "$(dirname "$0")/download-file.sh"
 
 compact_region() {
     # Osmium sizes its extraction bitsets by the highest node ID.
@@ -78,6 +67,7 @@ prepare_input() {
 kind=$1
 case "$kind" in
     neighbor_sources|sources)
+        needs_neighbor=$(jq 'has("neighbor_sources")' "$config")
         mapfile -t urls < <(jq -r --arg field "$kind" '.[$field][]' "$config")
         if [[ "$kind" == neighbor_sources ]]; then
             prepare_input "$source_file" check_nodes "${urls[@]}"

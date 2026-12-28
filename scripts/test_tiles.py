@@ -61,7 +61,7 @@ class ZoneTest(unittest.TestCase):
             with (self.subTest(suffix=suffix), patch.dict(os.environ, TILE_ZONE=suffix),
                   patch.object(deploy, "cloudflare") as api):
                 with self.assertRaisesRegex(ValueError, "TILE_ZONE_INTERNATIONAL"):
-                    deploy.custom_domain()
+                    deploy.tile_hosts()
                 api.assert_not_called()
 
 
@@ -73,7 +73,7 @@ class DeploymentTest(unittest.TestCase):
             ("schedule", True, "skip"),
         ):
             with (self.subTest(event=event, current=current), TemporaryDirectory() as directory,
-                  patch.dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_OUTPUT=f"{directory}/output"),
+                  patch.dict(os.environ, TILE_ZONE="maps.example.org", GITHUB_EVENT_NAME=event, GITHUB_OUTPUT=f"{directory}/output"),
                   patch.object(deploy, "custom_domain", return_value={"enabled": True}),
                   patch.object(deploy, "active_version", return_value="v1"),
                   patch.object(deploy, "current_version", return_value=current) as check_age,

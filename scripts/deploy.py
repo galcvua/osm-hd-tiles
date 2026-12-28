@@ -46,16 +46,24 @@ def active_version():
     return versions[0]["version_id"]
 
 
-def tile_host():
-    zone = os.environ.get("TILE_ZONE", "").strip()
+def tile_host(variable="TILE_ZONE"):
+    zone = os.environ.get(variable, "").strip()
     label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
     if not re.fullmatch(rf"{label}(?:\.{label})+", zone):
-        raise ValueError(f"Missing or invalid domain suffix in {zone_secret(CONFIG)}")
+        raise ValueError(f"Missing or invalid domain suffix in {zone_secret(CONFIG) if variable == 'TILE_ZONE' else variable}")
     return f"osmhd-{CITY}.{zone}"
 
 
-def custom_domain():
-    host = tile_host()
+def tile_hosts():
+    if CITY != "lowzoom":
+        return [tile_host()]
+    hosts = [tile_host(key) for key in ("TILE_ZONE_DEFAULT", "TILE_ZONE_INTERNATIONAL", "TILE_ZONE_KHARKIV")]
+    if len(set(hosts)) != len(hosts):
+        raise ValueError("The shared Worker requires distinct zones")
+    return hosts
+
+
+def custom_domain(host):
     for domain in cloudflare(f"domains?hostname={host}"):
         if domain["hostname"] == host:
             if domain["service"] != NAME:
@@ -64,8 +72,8 @@ def custom_domain():
     return None
 
 
-def check_routes(domain):
-    if not domain or not domain["enabled"] or domain["previews_enabled"]:
+def check_routes(domains):
+    if any(not domain or not domain["enabled"] or domain["previews_enabled"] for domain in domains):
         raise RuntimeError("Expected the custom domain to serve production traffic only")
     settings = cloudflare(f"scripts/{NAME}/subdomain")
     if settings["enabled"] or settings["previews_enabled"]:
@@ -86,19 +94,19 @@ def current_version(version):
 
 
 def plan():
-    domain = custom_domain()
+    domains = [custom_domain(host) for host in tile_hosts()]
     action = "deploy"
     try:
         version = active_version()
     except HTTPError as error:
         # Only a new Worker can claim a previously unused hostname.
-        if error.code != 404 or domain:
+        if error.code != 404 or any(domains):
             raise
     else:
-        if not domain:
+        if not all(domains):
             raise RuntimeError("The Worker is missing its custom domain")
         if os.environ["GITHUB_EVENT_NAME"] == "schedule" and current_version(version):
-            check_routes(domain)
+            check_routes(domains)
             summary("Verified active version and routing. Public previews and workers.dev are off.")
             action = "skip"
 
@@ -129,7 +137,7 @@ def publish():
     log = runner / "wrangler-upload.ndjson"
     config = json.loads((ROOT / "wrangler.template.json").read_text())
     config["name"] = NAME
-    config["routes"][0]["pattern"] = tile_host()
+    config["routes"] = [dict(config["routes"][0], pattern=host) for host in tile_hosts()]
     config["assets"]["directory"] = str(PUBLIC.resolve())
     config_path = runner / "wrangler.json"
     config_path.write_text(json.dumps(config))
@@ -137,7 +145,7 @@ def publish():
     subprocess.run([wrangler, "deploy", "--config", config_path], check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                    env={**os.environ, "WRANGLER_OUTPUT_FILE_PATH": str(log), "WRANGLER_SEND_METRICS": "false"})
-    check_routes(custom_domain())
+    check_routes([custom_domain(host) for host in tile_hosts()])
     records = (json.loads(line) for line in log.read_text().splitlines())
     upload, = (record for record in records if record["type"] == "deploy"
                and record["worker_name"] == NAME)

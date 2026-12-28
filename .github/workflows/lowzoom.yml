@@ -1,0 +1,146 @@
+name: Low zoom tiles
+
+on:
+  schedule:
+    # Offset from city builds. Check the three-month renewal date and retry on the 3rd and 4th.
+    - cron: '17 14 2-4 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lowzoom-tiles-deploy
+  cancel-in-progress: false
+
+env:
+  CITY: lowzoom
+  OUTPUT: ${{ github.workspace }}/lowzoom-tiles
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      action: ${{ steps.check.outputs.action }}
+      batches: ${{ steps.coverage.outputs.batches }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Keep the schedule active
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method PUT "repos/$GITHUB_REPOSITORY/actions/workflows/lowzoom.yml/enable"
+      - name: Test renderer
+        working-directory: scripts
+        run: python3 -m unittest
+      - id: coverage
+        run: python3 scripts/tiles.py plan
+      - name: Check renewal and custom domains
+        id: check
+        env: &cloudflare
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WORKER_PREFIX: ${{ secrets.WORKER_PREFIX }}
+          TILE_ZONE_DEFAULT: ${{ secrets.TILE_ZONE_DEFAULT }}
+          TILE_ZONE_INTERNATIONAL: ${{ secrets.TILE_ZONE_INTERNATIONAL }}
+          TILE_ZONE_KHARKIV: ${{ secrets.TILE_ZONE_KHARKIV }}
+        run: python3 scripts/deploy.py plan
+
+  render:
+    needs: plan
+    if: needs.plan.outputs.action == 'deploy'
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        batch: ${{ fromJSON(needs.plan.outputs.batches) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      BATCH: ${{ matrix.batch }}
+      IMAGE: overv/openstreetmap-tile-server@sha256:b6a79da39b6d0758368f7c62d22e49dd3ec59e78b194a5ef9dee2723b1f3fa79
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Free disk space for imports
+        if: runner.environment == 'github-hosted'
+        run: bash scripts/free-space.sh
+      - id: coverage
+        run: python3 scripts/tiles.py plan
+      - name: Install render tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends aria2 osmium-tool pngcheck jq unzip gdal-bin
+          sudo apt-get clean
+      - name: Extract coastal polygons
+        if: steps.coverage.outputs.coastal == 'true'
+        uses: ./.github/actions/map-input
+        with:
+          kind: water
+          cache-key: ${{ steps.coverage.outputs.water_cache }}
+        env:
+          BBOX: ${{ steps.coverage.outputs.bbox }}
+      - name: Render and verify the batch
+        working-directory: scripts
+        run: bash lowzoom.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lowzoom-${{ matrix.batch }}
+          path: lowzoom-tiles/tiles
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+
+  publish:
+    needs: render
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: production
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: lowzoom-*
+          path: lowzoom-tiles/tiles
+          merge-multiple: true
+      - name: Verify the complete XYZ set
+        run: |
+          python3 scripts/tiles.py package "$OUTPUT"
+          cat "$OUTPUT/statistics.json"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install Wrangler
+        run: npm install --prefix "$RUNNER_TEMP/cloudflare" --no-audit --no-fund wrangler@4.174.0
+      - name: Publish the shared Worker
+        env: *cloudflare
+        run: python3 scripts/deploy.py publish
+
+  cleanup:
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Remove temporary batches after publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY/actions"
+          gh api "$api/runs/$GITHUB_RUN_ID/artifacts" --paginate --jq '.artifacts[] | select(.name | startswith("lowzoom-")) | .id' |
+          while read -r id; do
+            gh api --method DELETE "$api/artifacts/$id"
+          done
