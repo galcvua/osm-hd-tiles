@@ -1,0 +1,12 @@
+{
+  "extracts": ["ukraine", "poland/lubelskie", "poland/podkarpackie", "slovakia"],
+  "north_west": [50.75, 22.50],
+  "south_east": [48.55, 25.60],
+  "min_zoom": 14,
+  "max_zoom": 16,
+  "sprite_min_zoom": 14,
+  "archive_min_zoom": 15,
+  "exclude": ["lviv", "stryi"],
+  "margin": 1,
+  "land_point": [50.391, 24.228]
+}

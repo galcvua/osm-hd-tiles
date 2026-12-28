@@ -13,12 +13,12 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from tiles import CITY, CONFIG, SIZE, check_config, zone_secret
+from tiles import CITY, CONFIG, MAX_FILES, SIZE, ZOOMS, asset_bounds, check_config, zone_secret
 
 ROOT = Path(__file__).resolve().parents[1]
 NAME = f"{os.environ.get('WORKER_PREFIX', '').strip()}-{CITY}"
 PUBLIC = Path("public")
-ASSET_COUNT = check_config()
+PNG_COUNT = check_config()
 REFRESH_MONTHS = CONFIG.get("refresh_months", 1)
 
 
@@ -122,16 +122,24 @@ def tile_expiry(now):
 
 def prepare_assets(output):
     stats = json.loads((output / "statistics.json").read_text())
-    if stats["city"] != CITY or stats["asset_count"] != ASSET_COUNT or stats["tile_size"] != SIZE:
-        raise ValueError(f"Deployment requires all {ASSET_COUNT:,} validated retina PNGs for {CITY}")
+    if (stats["city"] != CITY or stats.get("png_count", stats["asset_count"]) != PNG_COUNT
+            or stats["tile_size"] != SIZE or not 0 < stats["asset_count"] <= MAX_FILES):
+        raise ValueError(f"Deployment requires all {PNG_COUNT:,} validated retina PNGs for {CITY}")
     PUBLIC.mkdir()
-    headers = (ROOT / "_headers").read_text().format(tile_expires=tile_expiry(datetime.now(timezone.utc)))
+    expires = tile_expiry(datetime.now(timezone.utc))
+    headers = (ROOT / "_headers").read_text().format(tile_expires=expires)
     (PUBLIC / "_headers").write_text(headers)
     shutil.move(output / "tiles", PUBLIC / "tiles")
+    if "archive_min_zoom" in CONFIG:
+        shutil.move(output / "packs", PUBLIC / "packs")
+        count = sum(1 for path in PUBLIC.rglob("*") if path.is_file() and path.name != "_headers")
+        if count != stats["asset_count"]:
+            raise ValueError("Incomplete archive deployment")
+    return expires
 
 
 def publish():
-    prepare_assets(Path(os.environ["OUTPUT"]))
+    expires = prepare_assets(Path(os.environ["OUTPUT"]))
     runner = Path(os.environ["RUNNER_TEMP"])
     wrangler = runner / "cloudflare/node_modules/.bin/wrangler"
     log = runner / "wrangler-upload.ndjson"
@@ -139,6 +147,13 @@ def publish():
     config["name"] = NAME
     config["routes"] = [dict(config["routes"][0], pattern=host) for host in tile_hosts()]
     config["assets"]["directory"] = str(PUBLIC.resolve())
+    if "archive_min_zoom" in CONFIG:
+        config["main"] = str(ROOT / "scripts/worker.mjs")
+        # Only direct requests to the internal archive paths run the script first.
+        config["assets"].update(binding="ASSETS", run_worker_first=["/packs/*"])
+        config["vars"] = {"TILE_EXPIRES": expires, "PACK_BOUNDS": {
+            str(z): asset_bounds(z) for z in ZOOMS if z >= CONFIG["archive_min_zoom"]
+        }}
     config_path = runner / "wrangler.json"
     config_path.write_text(json.dumps(config))
     # Wrangler prints the custom domain and account details in its output.
@@ -156,7 +171,7 @@ def publish():
         if attempt == 6:
             raise RuntimeError("Cloudflare has not activated the new version")
         time.sleep(5)
-    summary(f"Published {ASSET_COUNT:,} retina PNGs. Verified routing and confirmed "
+    summary(f"Published {PNG_COUNT:,} retina PNGs. Verified routing and confirmed "
             "the new version receives 100% of traffic.")
 
 

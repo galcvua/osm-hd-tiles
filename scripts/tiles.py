@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import lowzoom
+import packs
 from lowzoom import xyz
 
 CITY = os.environ["CITY"]
@@ -22,6 +23,7 @@ if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", CITY):
 CITIES = Path(__file__).resolve().parents[1] / "cities"
 SHARED = CITY == "lowzoom"
 CONFIG = json.loads((CITIES.parent / "lowzoom.json" if SHARED else CITIES / f"{CITY}.json").read_text())
+ARCHIVE_MIN_ZOOM = CONFIG.get("archive_min_zoom")
 if SHARED:
     AREAS, ALL_TILES = lowzoom.plan(CONFIG, CITIES)
     SEA_POINTS = [area["sea_point"] for area in CONFIG["areas"].values() if "sea_point" in area]
@@ -29,6 +31,10 @@ else:
     SEA_POINTS = [CONFIG["sea_point"]] if CONFIG.get("sea_point") else []
     NORTH_WEST = CONFIG["north_west"]
     SOUTH_EAST = CONFIG["south_east"]
+if ARCHIVE_MIN_ZOOM is not None:
+    # Subtract the city rectangles in logical XYZ space before rounding to sprites.
+    AREAS, remaining = lowzoom.plan(dict(CONFIG, areas={CITY: CONFIG}), CITIES)
+    SPRITES = {z: sorted({(x // 2, y // 2) for x, y in points}) for z, points in remaining.items()}
 LAND_POINT = CONFIG.get("land_point")
 ZOOMS = range(CONFIG["min_zoom"], CONFIG["max_zoom"] + 1)
 SPRITE_MIN_ZOOM = CONFIG.get("sprite_min_zoom")
@@ -72,6 +78,8 @@ def asset_bounds(zoom):
 
 
 def asset_count():
+    if ARCHIVE_MIN_ZOOM is not None:
+        return sum(map(len, SPRITES.values()))
     if SHARED:
         return sum(map(len, ALL_TILES.values()))
     count = 0
@@ -108,8 +116,10 @@ def region_sources(region, cities):
 def input_catalog():
     cities = [json.loads(path.read_text()) for path in sorted(CITIES.glob("*.json"))]
     extracts = json.loads((CITIES.parent / "lowzoom.json").read_text())["extracts"]
-    regions = {region: region_sources(region, cities) for region in extracts}
-    consumers = cities + [{"sources": urls} for urls in regions.values()]
+    for city in cities:
+        extracts.extend(city.get("extracts", []))
+    regions = {region: region_sources(region, cities) for region in dict.fromkeys(extracts)}
+    consumers = cities + [{"sources": regions[region]} for region in extracts]
     return regions, consumers
 
 
@@ -148,7 +158,7 @@ def check_config():
         raise ValueError(f"Invalid zoom range or margin for {CITY}")
     if SPRITE_MIN_ZOOM is not None and (type(SPRITE_MIN_ZOOM) is not int or SPRITE_MIN_ZOOM not in ZOOMS):
         raise ValueError(f"Invalid sprite zoom for {CITY}")
-    if not CONFIG.get("sources"):
+    if not CONFIG.get("sources") and not CONFIG.get("extracts"):
         raise ValueError(f"Missing download sources for {CITY}")
     if CONFIG.get("refresh_months", 1) < 1:
         raise ValueError(f"Invalid refresh interval for {CITY}")
@@ -162,12 +172,19 @@ def check_config():
         if not (left <= x <= right and top <= y <= bottom):
             raise ValueError(f"Sea point outside rendered tiles for {CITY}")
     count = asset_count()
-    if count > MAX_FILES:
-        raise ValueError(f"{CITY} requires {count:,} PNGs. Reduce coverage to at most {MAX_FILES:,}.")
+    files = count
+    if ARCHIVE_MIN_ZOOM is not None:
+        if SPRITE_MIN_ZOOM != ZOOMS.start or ARCHIVE_MIN_ZOOM not in ZOOMS or set(SPRITES) != set(ZOOMS):
+            raise ValueError(f"Invalid archive coverage for {CITY}")
+        files = packs.minimum_files(SPRITES, ARCHIVE_MIN_ZOOM)
+    if files > MAX_FILES:
+        raise ValueError(f"{CITY} requires at least {files:,} files. Reduce coverage to at most {MAX_FILES:,}.")
     return count
 
 
 def asset_coordinates(zoom):
+    if ARCHIVE_MIN_ZOOM is not None:
+        return SPRITES[zoom]
     if SHARED:
         return sorted(ALL_TILES.get(zoom, ()))
     left, top, right, bottom = asset_bounds(zoom)
@@ -256,17 +273,13 @@ def load_style():
     return ET.tostring(style, encoding="unicode")
 
 
-def render(output):
+def render_metatiles(output, worker=0, workers=1):
     import mapnik
-
-    if SEA_POINTS:
-        import_ocean()
 
     side = BLOCK * SIZE + 2 * BUFFER
     mapnik.register_fonts("/usr/share/fonts")
     canvas = mapnik.Map(side, side)
     mapnik.load_map_from_string(canvas, load_style(), False, str(Path.cwd()))
-    started = time.monotonic()
     detail = defaultdict(set)
     for z in ZOOMS:
         if LAND_POINT:
@@ -274,8 +287,13 @@ def render(output):
         scale = span(z)
         pixels = scale * SIZE
         groups = metatiles(z)
-        print(f"z{z} — rendering {len(groups)} metatiles", flush=True)
-        for (left, top), assets in groups.items():
+        if worker == 0:
+            print(f"z{z} — rendering {len(groups)} metatiles", flush=True)
+        for index, ((left, top), assets) in enumerate(groups.items()):
+            if index % workers != worker:
+                continue
+            if ARCHIVE_MIN_ZOOM is not None and index and (index // workers) % 500 == 0:
+                print(f"z{z} renderer {worker + 1}/{workers} — {index // workers} metatiles done", flush=True)
             canvas.zoom_to_box(mapnik.Box2d(*extent(z, left, top)))
             image = mapnik.Image(side, side)
             mapnik.render(canvas, image, SCALE)
@@ -297,6 +315,23 @@ def render(output):
         for slug, area in AREAS.items():
             if not any(coords & detail[z] for z, coords in area.items()):
                 raise ValueError(f"No detail in {slug}")
+
+
+def render(output):
+    if SEA_POINTS:
+        import_ocean()
+    started = time.monotonic()
+    if ARCHIVE_MIN_ZOOM is None:
+        render_metatiles(output)
+    else:
+        # Each process initializes its own Mapnik canvas and PostGIS connections.
+        # Leave one CPU available for PostgreSQL on the hosted runner.
+        from concurrent.futures import ProcessPoolExecutor
+        workers = min(3, max(1, len(os.sched_getaffinity(0)) - 1))
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            jobs = [pool.submit(render_metatiles, output, i, workers) for i in range(workers)]
+            for job in jobs:
+                job.result()
 
     # The container cgroup includes both the import and PostgreSQL during rendering.
     peak = Path("/sys/fs/cgroup/memory.peak")
@@ -334,6 +369,9 @@ def package(output):
     stats.update(tile_size=SIZE, asset_count=count, assets_by_zoom=counts,
                  pixels_per_side_by_zoom={z: SIZE * span(z) for z in ZOOMS},
                  total_png_bytes=total, average_png_bytes=round(total / count))
+    if ARCHIVE_MIN_ZOOM is not None:
+        stats["png_count"] = count
+        stats.update(packs.package(output, SPRITES, ARCHIVE_MIN_ZOOM, MAX_FILES))
     (output / "statistics.json").write_text(json.dumps(stats, indent=2) + "\n")
     metrics.unlink()
 
@@ -351,11 +389,14 @@ if __name__ == "__main__":
         month = datetime.now(timezone.utc).strftime("%Y-%m")
         regions, consumers = input_catalog()
         print(f"{CITY} · {count:,} PNGs at z{ZOOMS.start}–{ZOOMS.stop - 1}")
+        if ARCHIVE_MIN_ZOOM is not None:
+            minimum = packs.minimum_files(SPRITES, ARCHIVE_MIN_ZOOM)
+            print(f"{minimum:,} assets before promoting individual sprites, limit {MAX_FILES:,}")
         keys = shared_cache_keys(CONFIG, consumers, month)
-        if SHARED:
-            work = Path(os.environ["RUNNER_TEMP"]) / "lowzoom"
+        if CONFIG.get("extracts"):
+            work = Path(os.environ["RUNNER_TEMP"]) / "map-extracts"
             work.mkdir(exist_ok=True)
-            inputs = shared_inputs(regions, consumers, month)
+            inputs = shared_inputs({r: regions[r] for r in CONFIG["extracts"]}, consumers, month)
             (work / "inputs.json").write_text(json.dumps(inputs))
             boxes = lowzoom.coverage_geojson(AREAS, extent, extract_bbox)
             (work / "coverage.geojson").write_text(json.dumps(boxes))
@@ -363,6 +404,7 @@ if __name__ == "__main__":
         with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
             print("bbox=" + ",".join(map(str, extract_bbox())), file=stream)
             print(f"coastal={str(bool(SEA_POINTS)).lower()}", file=stream)
+            print(f"merge={str(bool(CONFIG.get('extracts'))).lower()}", file=stream)
             print(f"neighbor={str(bool(CONFIG.get('neighbor_sources'))).lower()}", file=stream)
             for field, key in keys.items():
                 print(f"{field}_cache={key}", file=stream)

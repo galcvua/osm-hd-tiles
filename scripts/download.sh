@@ -83,7 +83,7 @@ case "$kind" in
         ;;
     extract)
         # Save the complete source to the city cache, keeping just the clipped data locally.
-        work="$RUNNER_TEMP/lowzoom"
+        work="$RUNNER_TEMP/map-extracts"
         input=${EXTRACT_INPUT:-}
         if [[ -z "$input" ]]; then
             input=$(jq -ce --arg key "$CACHE_KEY" '.[] | select(.key == $key)' "$work/inputs.json")

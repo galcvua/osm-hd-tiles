@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Clip each source before fetching the next one. Keep original OSM IDs until the merge.
 set -euo pipefail
-work="$RUNNER_TEMP/lowzoom"
+work="$RUNNER_TEMP/map-extracts"
 while read -r input; do
     name=$(jq -r '.name' <<< "$input")
     if [[ ! -s "$work/$name.osm.pbf" ]]; then

@@ -72,7 +72,7 @@ class LowZoomTest(unittest.TestCase):
         ]:
             config = json.loads((tiles.CITIES / f"{city}.json").read_text())
             self.assertEqual(keys[country], tiles.shared_cache_keys(config, consumers, "2026-12")[field])
-        self.assertEqual(keys["ukraine"], "")
+        self.assertTrue(keys["ukraine"])
         self.assertNotIn("oblast", regions["ukraine"][0])
         self.assertEqual(keys["malopolskie"], "")
 

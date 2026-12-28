@@ -9,7 +9,7 @@ on:
       city:
         description: Map to deploy
         type: choice
-        options: [kharkiv, odesa, chisinau, lviv, stryi, iasi, balti, prague, bucharest, tallinn, budapest, vilnius, uzhhorod, cluj, lowzoom]
+        options: [kharkiv, odesa, chisinau, lviv, stryi, iasi, balti, prague, bucharest, tallinn, budapest, vilnius, uzhhorod, cluj, lviv-region, lowzoom]
         required: true
         default: kharkiv
 
@@ -40,7 +40,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        city: ${{ fromJSON(github.event_name == 'schedule' && '["kharkiv","odesa","chisinau","lviv","stryi","iasi","balti","prague","bucharest","tallinn","budapest","vilnius","uzhhorod","cluj"]' || format('["{0}"]', inputs.city)) }}
+        city: ${{ fromJSON(github.event_name == 'schedule' && '["kharkiv","odesa","chisinau","lviv","stryi","iasi","balti","prague","bucharest","tallinn","budapest","vilnius","uzhhorod","cluj","lviv-region"]' || format('["{0}"]', inputs.city)) }}
     concurrency:
       group: ${{ matrix.city }}-tiles-deploy
       cancel-in-progress: false
@@ -62,6 +62,10 @@ jobs:
 
       - name: Test renderer
         run: python3 -m unittest
+
+      - name: Test archive reader
+        if: env.CITY == 'lviv-region'
+        run: node --test test-worker.mjs
 
       - name: Check tile coverage and asset count
         id: coverage
@@ -88,7 +92,9 @@ jobs:
         run: |
           sudo apt-get update
           tools=(aria2 osmium-tool pngcheck jq unzip)
-          if [[ "${{ steps.coverage.outputs.coastal }}" == true ]]; then tools+=(gdal-bin); fi
+          if [[ "${{ steps.coverage.outputs.coastal }}" == true || "${{ steps.coverage.outputs.merge }}" == true ]]; then
+            tools+=(gdal-bin)
+          fi
           sudo apt-get install -y --no-install-recommends "${tools[@]}"
           sudo apt-get clean
           mkdir -p "$OUTPUT"
@@ -101,7 +107,7 @@ jobs:
           cache-key: ${{ steps.coverage.outputs.neighbor_sources_cache }}
 
       - name: Extract OpenStreetMap data
-        if: steps.plan.outputs.action == 'deploy' && env.CITY != 'lowzoom'
+        if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.merge != 'true'
         uses: ./.github/actions/map-input
         with:
           kind: sources
@@ -109,7 +115,7 @@ jobs:
         env:
           BBOX: ${{ steps.coverage.outputs.bbox }}
 
-      # Full-country extracts also used by the cities. Each uses its own monthly cache.
+      # Source files shared between maps. Each uses its own monthly cache.
       - uses: ./.github/actions/map-input
         if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.czech_republic_cache != ''
         with: {kind: extract, cache-key: "${{ steps.coverage.outputs.czech_republic_cache }}"}
@@ -128,10 +134,19 @@ jobs:
       - uses: ./.github/actions/map-input
         if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.slovakia_cache != ''
         with: {kind: extract, cache-key: "${{ steps.coverage.outputs.slovakia_cache }}"}
+      - uses: ./.github/actions/map-input
+        if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.ukraine_cache != ''
+        with: {kind: extract, cache-key: "${{ steps.coverage.outputs.ukraine_cache }}"}
+      - uses: ./.github/actions/map-input
+        if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.lubelskie_cache != ''
+        with: {kind: extract, cache-key: "${{ steps.coverage.outputs.lubelskie_cache }}"}
+      - uses: ./.github/actions/map-input
+        if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.podkarpackie_cache != ''
+        with: {kind: extract, cache-key: "${{ steps.coverage.outputs.podkarpackie_cache }}"}
 
-      - name: Clip and merge the low-zoom map
-        if: steps.plan.outputs.action == 'deploy' && env.CITY == 'lowzoom'
-        run: bash lowzoom.sh
+      - name: Clip and merge map extracts
+        if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.merge == 'true'
+        run: bash merge-extracts.sh
 
       - name: Extract coastal polygons
         if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.coastal == 'true'
@@ -168,7 +183,7 @@ jobs:
         run: npm install --prefix "$RUNNER_TEMP/cloudflare" --no-audit --no-fund wrangler@4.174.0
 
       - name: Publish verified retina tiles
-        timeout-minutes: 10
+        timeout-minutes: ${{ env.CITY == 'lviv-region' && 45 || 10 }}
         if: steps.plan.outputs.action == 'deploy'
         env: *cloudflare
         run: python3 deploy.py publish
