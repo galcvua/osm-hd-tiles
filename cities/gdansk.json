@@ -1,0 +1,17 @@
+{
+  "zone": "international",
+  "sources": [
+    "https://data.bbbike.org/osm/pbf/region/europe/poland/pomorskie.osm.pbf",
+    "https://download.openstreetmap.fr/extracts/europe/poland/pomorskie-latest.osm.pbf",
+    "https://download.geofabrik.de/europe/poland/pomorskie/pomorskie-latest.osm.pbf"
+  ],
+  "north_west": [54.48, 18.347],
+  "south_east": [54.233, 18.95],
+  "min_zoom": 14,
+  "max_zoom": 16,
+  "sprite_min_zoom": 16,
+  "min_zoom_margin": 4,
+  "margin": 1,
+  "sea_point": [54.5, 18.85],
+  "land_point": [54.352, 18.6466]
+}

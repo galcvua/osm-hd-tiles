@@ -1,0 +1,15 @@
+{
+  "zone": "international",
+  "sources": [
+    "https://data.bbbike.org/osm/pbf/region/europe/bulgaria.osm.pbf",
+    "https://download.geofabrik.de/europe/bulgaria/bulgaria-latest.osm.pbf"
+  ],
+  "north_west": [42.9, 23.071],
+  "south_east": [42.475, 23.614],
+  "min_zoom": 14,
+  "max_zoom": 16,
+  "sprite_min_zoom": 16,
+  "min_zoom_margin": 4,
+  "margin": 1,
+  "land_point": [42.6977, 23.3219]
+}

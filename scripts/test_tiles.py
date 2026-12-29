@@ -237,6 +237,14 @@ class CityTest(unittest.TestCase):
             chisinau.package(output, 512)
             self.assertTrue((output / "statistics.json").is_file())
 
+    def test_wider_first_zoom_margin_is_included_in_the_import(self):
+        with patch.object(chisinau, "MIN_ZOOM_MARGIN", 4):
+            chisinau.check_config()
+            left, top, right, bottom = chisinau.coverage(10)
+            self.assertEqual(chisinau.extract_extent(),
+                             chisinau.extent(10, left, top, right - left + 1, bottom - top + 1))
+            self.assertEqual(chisinau.coverage(11), chisinau.bounds(11, 1))
+
     def test_chisinau_keeps_higher_zoom_margins_in_the_import(self):
         self.assertEqual(chisinau.check_config(), 7_552)
         self.assertEqual(chisinau.coverage(10), (593, 359, 594, 360))

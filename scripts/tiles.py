@@ -172,7 +172,7 @@ def check_config():
     south, east = SOUTH_EAST
     if not (-85.05 <= south < north <= 85.05 and -180 <= west < east <= 180):
         raise ValueError(f"Invalid bounds for {CITY}")
-    if not ZOOMS or ZOOMS.start < 0 or ZOOMS.stop > 23 or not 0 <= MIN_ZOOM_MARGIN <= MARGIN:
+    if not ZOOMS or ZOOMS.start < 0 or ZOOMS.stop > 23 or min(MIN_ZOOM_MARGIN, MARGIN) < 0:
         raise ValueError(f"Invalid zoom range or margin for {CITY}")
     if SPRITE_MIN_ZOOM is not None and (type(SPRITE_MIN_ZOOM) is not int or SPRITE_MIN_ZOOM not in ZOOMS):
         raise ValueError(f"Invalid sprite zoom for {CITY}")
@@ -240,8 +240,8 @@ def extract_extent():
         return lowzoom.projected_extent(ALL_TILES, extent)
     if "extended_bounds" in CONFIG:
         return lowzoom.projected_extent(AREAS[CITY], extent)
-    # The lowest zoom includes the largest border and Mapnik buffer.
-    left, top, right, bottom = bounds(ZOOMS.start, MARGIN)
+    # Include the wider of the first-zoom border and the border at subsequent zooms.
+    left, top, right, bottom = bounds(ZOOMS.start, max(MIN_ZOOM_MARGIN, MARGIN))
     return extent(ZOOMS.start, left, top, right - left + 1, bottom - top + 1)
 
 

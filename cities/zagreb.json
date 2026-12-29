@@ -1,0 +1,19 @@
+{
+  "zone": "international",
+  "sources": [
+    "https://data.bbbike.org/osm/pbf/region/europe/croatia.osm.pbf",
+    "https://download.geofabrik.de/europe/croatia/croatia-latest.osm.pbf"
+  ],
+  "neighbor_sources": [
+    "https://data.bbbike.org/osm/pbf/region/europe/slovenia.osm.pbf",
+    "https://download.geofabrik.de/europe/slovenia/slovenia-latest.osm.pbf"
+  ],
+  "north_west": [46, 15.65],
+  "south_east": [45.55, 16.3],
+  "min_zoom": 14,
+  "max_zoom": 17,
+  "sprite_min_zoom": 14,
+  "min_zoom_margin": 4,
+  "margin": 1,
+  "land_point": [45.8131, 15.9775]
+}

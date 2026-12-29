@@ -1,0 +1,14 @@
+{
+  "sources": [
+    "https://data.bbbike.org/osm/pbf/region/europe/ukraine.osm.pbf",
+    "https://download.geofabrik.de/europe/ukraine/ukraine-latest.osm.pbf"
+  ],
+  "north_west": [50.65, 30.2],
+  "south_east": [50.2, 30.9],
+  "min_zoom": 14,
+  "max_zoom": 16,
+  "sprite_min_zoom": 16,
+  "min_zoom_margin": 4,
+  "margin": 1,
+  "land_point": [50.4501, 30.5234]
+}

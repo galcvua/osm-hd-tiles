@@ -61,6 +61,9 @@ class LowZoomTest(unittest.TestCase):
         keys = {item["name"]: item["key"] for item in inputs}
         self.assertEqual(len(keys), len(self.config["extracts"]))
         for country, city, field in [
+            ("ukraine", "kyiv", "sources"), ("bulgaria", "sofia", "sources"),
+            ("croatia", "zagreb", "sources"), ("slovenia", "zagreb", "neighbor_sources"),
+            ("pomorskie", "gdansk", "sources"), ("romania", "constanta", "sources"),
             ("moldova", "chisinau", "sources"), ("romania", "iasi", "sources"),
             ("slovakia", "uzhhorod", "neighbor_sources"), ("hungary", "budapest", "sources"),
             ("estonia", "tallinn", "sources"), ("lithuania", "vilnius", "sources"), ("czech-republic", "prague", "sources"),

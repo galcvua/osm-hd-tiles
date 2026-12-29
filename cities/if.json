@@ -1,0 +1,14 @@
+{
+  "sources": [
+    "https://download.openstreetmap.fr/extracts/europe/ukraine/ivano-frankivsk_oblast-latest.osm.pbf",
+    "https://data.bbbike.org/osm/pbf/region/europe/ukraine.osm.pbf"
+  ],
+  "north_west": [49.01, 24.6],
+  "south_east": [48.752, 24.823],
+  "min_zoom": 14,
+  "max_zoom": 16,
+  "sprite_min_zoom": 16,
+  "min_zoom_margin": 4,
+  "margin": 1,
+  "land_point": [48.922633, 24.711117]
+}

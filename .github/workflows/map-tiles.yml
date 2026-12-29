@@ -9,7 +9,7 @@ on:
       city:
         description: Map to deploy
         type: choice
-        options: [kharkiv, odesa, chisinau, lviv, stryi, iasi, balti, prague, bucharest, tallinn, budapest, vilnius, uzhhorod, cluj, lviv-region, lowzoom]
+        options: [kharkiv, odesa, chisinau, lviv, stryi, iasi, balti, prague, bucharest, tallinn, budapest, vilnius, uzhhorod, cluj, kyiv, if, sofia, zagreb, gdansk, constanta, lviv-region, lowzoom]
         required: true
         default: kharkiv
       resolution:
@@ -47,7 +47,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        city: ${{ fromJSON(github.event_name == 'schedule' && '["kharkiv","odesa","chisinau","lviv","stryi","iasi","balti","prague","bucharest","tallinn","budapest","vilnius","uzhhorod","cluj","lviv-region"]' || format('["{0}"]', inputs.city)) }}
+        city: ${{ fromJSON(github.event_name == 'schedule' && '["kharkiv","odesa","chisinau","lviv","stryi","iasi","balti","prague","bucharest","tallinn","budapest","vilnius","uzhhorod","cluj","kyiv","if","sofia","zagreb","gdansk","constanta","lviv-region"]' || format('["{0}"]', inputs.city)) }}
     concurrency:
       group: ${{ matrix.city }}-tiles-deploy
       cancel-in-progress: false
@@ -124,6 +124,12 @@ jobs:
 
       # Source files shared between maps. Each uses its own monthly cache.
       - uses: ./.github/actions/map-input
+        if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.bulgaria_cache != ''
+        with: {kind: extract, cache-key: "${{ steps.coverage.outputs.bulgaria_cache }}"}
+      - uses: ./.github/actions/map-input
+        if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.croatia_cache != ''
+        with: {kind: extract, cache-key: "${{ steps.coverage.outputs.croatia_cache }}"}
+      - uses: ./.github/actions/map-input
         if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.czech_republic_cache != ''
         with: {kind: extract, cache-key: "${{ steps.coverage.outputs.czech_republic_cache }}"}
       - uses: ./.github/actions/map-input
@@ -145,11 +151,17 @@ jobs:
         if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.slovakia_cache != ''
         with: {kind: extract, cache-key: "${{ steps.coverage.outputs.slovakia_cache }}"}
       - uses: ./.github/actions/map-input
+        if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.slovenia_cache != ''
+        with: {kind: extract, cache-key: "${{ steps.coverage.outputs.slovenia_cache }}"}
+      - uses: ./.github/actions/map-input
         if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.ukraine_cache != ''
         with: {kind: extract, cache-key: "${{ steps.coverage.outputs.ukraine_cache }}"}
       - uses: ./.github/actions/map-input
         if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.lubelskie_cache != ''
         with: {kind: extract, cache-key: "${{ steps.coverage.outputs.lubelskie_cache }}"}
+      - uses: ./.github/actions/map-input
+        if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.pomorskie_cache != ''
+        with: {kind: extract, cache-key: "${{ steps.coverage.outputs.pomorskie_cache }}"}
       - uses: ./.github/actions/map-input
         if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.podkarpackie_cache != ''
         with: {kind: extract, cache-key: "${{ steps.coverage.outputs.podkarpackie_cache }}"}
