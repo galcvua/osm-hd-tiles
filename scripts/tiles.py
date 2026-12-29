@@ -38,12 +38,10 @@ MARGIN = CONFIG["margin"]
 MIN_ZOOM_MARGIN = CONFIG.get("min_zoom_margin", MARGIN)
 MAX_FILES = 20_000
 HALF_WORLD = math.pi * 6378137
-SIZE = 512
+TILE_SIZES = {"hd": 512, "low-res": 256}
 # PNG color type 3 is indexed. Mapnik can use fewer bits for small palettes.
 INDEXED_FORMATS = {bytes((depth, 3)) for depth in (1, 2, 4, 8)}
-SCALE = 2
 BLOCK = 4
-BUFFER = 256
 
 
 def bounds(zoom, margin):
@@ -85,8 +83,8 @@ if ARCHIVE_MIN_ZOOM is not None:
     AREAS, PACKED_ASSETS, FIXED = archive_plan(CITY, CONFIG, CITIES)
 
 
-def png_header(zoom):
-    pixels = SIZE * span(zoom)
+def png_header(zoom, size):
+    pixels = size * span(zoom)
     return b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", pixels, pixels)
 
 
@@ -232,7 +230,7 @@ def metatiles(zoom):
 def extent(zoom, x, y, columns=BLOCK, rows=BLOCK):
     # EPSG:3857. The buffer lets symbols outside a metatile cross its edges.
     width = 2 * HALF_WORLD / 2 ** zoom
-    margin = width * BUFFER / SIZE
+    margin = width / 2
     west, north = x * width - HALF_WORLD, HALF_WORLD - y * width
     return west - margin, north - rows * width - margin, west + columns * width + margin, north + margin
 
@@ -301,10 +299,11 @@ def load_style():
     return ET.tostring(style, encoding="unicode")
 
 
-def render_metatiles(output, worker=0, workers=1):
+def render_metatiles(output, size, worker=0, workers=1):
     import mapnik
 
-    side = BLOCK * SIZE + 2 * BUFFER
+    buffer = size // 2
+    side = BLOCK * size + 2 * buffer
     mapnik.register_fonts("/usr/share/fonts")
     canvas = mapnik.Map(side, side)
     mapnik.load_map_from_string(canvas, load_style(), False, str(Path.cwd()))
@@ -313,7 +312,7 @@ def render_metatiles(output, worker=0, workers=1):
         if LAND_POINT:
             sample_x, sample_y = xyz(LAND_POINT, z)
         scale = span(z)
-        pixels = scale * SIZE
+        pixels = scale * size
         groups = metatiles(z)
         if worker == 0:
             print(f"z{z} — rendering {len(groups)} metatiles", flush=True)
@@ -324,16 +323,16 @@ def render_metatiles(output, worker=0, workers=1):
                 print(f"z{z} renderer {worker + 1}/{workers} — {index // workers} metatiles done", flush=True)
             canvas.zoom_to_box(mapnik.Box2d(*extent(z, left, top)))
             image = mapnik.Image(side, side)
-            mapnik.render(canvas, image, SCALE)
+            mapnik.render(canvas, image, size // 256)
             if LAND_POINT and left <= sample_x < left + BLOCK and top <= sample_y < top + BLOCK:
-                sample = image.view(BUFFER + (sample_x - left) * SIZE, BUFFER + (sample_y - top) * SIZE, SIZE, SIZE)
+                sample = image.view(buffer + (sample_x - left) * size, buffer + (sample_y - top) * size, size, size)
                 if sample.is_solid():
                     raise ValueError(f"Blank tile at {LAND_POINT} at z{z}")
             for x, y in assets:
                 path = output / "tiles" / str(z) / str(x) / f"{y}.png"
                 path.parent.mkdir(parents=True, exist_ok=True)
-                dx = BUFFER + (x * scale - left) * SIZE
-                dy = BUFFER + (y * scale - top) * SIZE
+                dx = buffer + (x * scale - left) * size
+                dy = buffer + (y * scale - top) * size
                 tile = image.view(dx, dy, pixels, pixels)
                 if SHARED and not tile.is_solid():
                     detail[z].add((x, y))
@@ -345,19 +344,17 @@ def render_metatiles(output, worker=0, workers=1):
                 raise ValueError(f"No detail in {slug}")
 
 
-def render(output):
-    if SEA_POINTS:
-        import_ocean()
+def render(output, size):
     started = time.monotonic()
     if ARCHIVE_MIN_ZOOM is None:
-        render_metatiles(output)
+        render_metatiles(output, size)
     else:
         # Each process initializes its own Mapnik canvas and PostGIS connections.
         # Leave one CPU available for PostgreSQL on the hosted runner.
         from concurrent.futures import ProcessPoolExecutor
         workers = min(3, max(1, len(os.sched_getaffinity(0)) - 1))
         with ProcessPoolExecutor(max_workers=workers) as pool:
-            jobs = [pool.submit(render_metatiles, output, i, workers) for i in range(workers)]
+            jobs = [pool.submit(render_metatiles, output, size, i, workers) for i in range(workers)]
             for job in jobs:
                 job.result()
 
@@ -372,7 +369,7 @@ def render(output):
     path.write_text(json.dumps(metrics))
 
 
-def package(output):
+def package(output, size):
     root = output / "tiles"
     metrics = root / "render.json"
     stats = json.loads(metrics.read_text())
@@ -383,8 +380,8 @@ def package(output):
     for z in ZOOMS:
         assets = asset_coordinates(z)
         counts[z] = len(assets)
-        header = png_header(z)
-        pixels = SIZE * span(z)
+        header = png_header(z, size)
+        pixels = size * span(z)
         for x, y in assets:
             path = root / str(z) / str(x) / f"{y}.png"
             with path.open("rb") as stream:
@@ -394,14 +391,24 @@ def package(output):
     count = sum(counts.values())
     if sum(1 for _ in root.rglob("*.png")) != count:
         raise ValueError("Unexpected tiles in output")
-    stats.update(tile_size=SIZE, asset_count=count, assets_by_zoom=counts,
-                 pixels_per_side_by_zoom={z: SIZE * span(z) for z in ZOOMS},
+    stats.update(tile_size=size, asset_count=count, assets_by_zoom=counts,
+                 pixels_per_side_by_zoom={z: size * span(z) for z in ZOOMS},
                  total_png_bytes=total, average_png_bytes=round(total / count))
     if ARCHIVE_MIN_ZOOM is not None:
         stats["png_count"] = count
         stats.update(packs.package(output, PACKED_ASSETS, ARCHIVE_MIN_ZOOM, MAX_FILES, FIXED))
     (output / "statistics.json").write_text(json.dumps(stats, indent=2) + "\n")
     metrics.unlink()
+
+
+def render_all(output, resolutions):
+    if SEA_POINTS:
+        import_ocean()
+    for resolution in resolutions:
+        print(f"Rendering {CITY} ({resolution})", flush=True)
+        destination = output / resolution
+        (destination / "tiles").mkdir(parents=True)
+        render(destination, TILE_SIZES[resolution])
 
 
 if __name__ == "__main__":
@@ -411,6 +418,7 @@ if __name__ == "__main__":
     for action in ("render", "package"):
         command = commands.add_parser(action)
         command.add_argument("output", type=Path)
+        command.add_argument("resolutions", nargs="+", choices=TILE_SIZES)
     args = parser.parse_args()
     count = check_config()
     if args.action == "plan":
@@ -438,6 +446,7 @@ if __name__ == "__main__":
             for field, key in keys.items():
                 print(f"{field}_cache={key}", file=stream)
     elif args.action == "render":
-        render(args.output)
+        render_all(args.output, args.resolutions)
     else:
-        package(args.output)
+        for resolution in args.resolutions:
+            package(args.output / resolution, TILE_SIZES[resolution])

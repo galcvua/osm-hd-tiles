@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-docker run --rm --network none --env CITY \
+docker run --rm --network none --env CITY --env RESOLUTIONS \
   --shm-size=512m --entrypoint bash \
   --hostname osm-tiles --add-host osm-tiles:127.0.0.1 \
   -v "$RUNNER_TEMP/region.osm.pbf:/data/region.osm.pbf:ro" \

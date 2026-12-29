@@ -104,16 +104,16 @@ class PackTest(unittest.TestCase):
 
     def test_deployment_keeps_static_tiles_first_and_protects_packs(self):
         with (TemporaryDirectory() as folder,
-              patch.dict(os.environ, OUTPUT=folder, RUNNER_TEMP=folder, TILE_ZONE_DEFAULT="tiles.example"),
-              patch.object(deploy, "CITY", "lviv-region"), patch.object(deploy, "NAME", "map-lviv-region"),
+              patch.dict(os.environ, OUTPUT=folder, RUNNER_TEMP=folder, WORKER_PREFIX="map", TILE_ZONE_DEFAULT="tiles.example"),
+              patch.object(deploy, "CITY", "lviv-region"),
               patch.object(deploy, "CONFIG", {"archive_min_zoom": 15}),
               patch.object(deploy, "ZOOMS", range(14, 17)), patch.object(deploy, "PNG_COUNT", 3),
               patch.object(deploy, "asset_bounds", return_value=(100, 110, 120, 130)),
-              patch.object(deploy, "PUBLIC", Path(folder) / "public"),
               patch.object(deploy.subprocess, "run"), patch.object(deploy, "summary"),
               patch.object(deploy, "custom_domain"), patch.object(deploy, "check_routes"),
               patch.object(deploy, "active_version", return_value="v1")):
-            root = Path(folder)
+            root = Path(folder) / "hd"
+            root.mkdir()
             for name in ("tiles/a.png", "packs/b.bin"):
                 (root / name).parent.mkdir()
                 (root / name).touch()
@@ -123,11 +123,11 @@ class PackTest(unittest.TestCase):
             (root / "wrangler-upload.ndjson").write_text(json.dumps({
                 "type": "deploy", "worker_name": "map-lviv-region", "version_id": "v1",
             }))
-            deploy.publish()
+            deploy.publish("hd")
             config = json.loads((root / "wrangler.json").read_text())
             self.assertEqual(config["routes"][0]["pattern"], "osmhd-lviv-region.tiles.example")
             self.assertTrue(Path(config["main"]).is_file())
             self.assertEqual(config["assets"]["binding"], "ASSETS")
             self.assertEqual(config["assets"]["run_worker_first"], ["/packs/*"])
             self.assertEqual(set(config["vars"]["PACK_BOUNDS"]), {"15", "16"})
-            self.assertIn(config["vars"]["TILE_EXPIRES"], (deploy.PUBLIC / "_headers").read_text())
+            self.assertIn(config["vars"]["TILE_EXPIRES"], (root / "public/_headers").read_text())

@@ -12,11 +12,18 @@ on:
         options: [kharkiv, odesa, chisinau, lviv, stryi, iasi, balti, prague, bucharest, tallinn, budapest, vilnius, uzhhorod, cluj, lviv-region, lowzoom]
         required: true
         default: kharkiv
+      resolution:
+        description: Tile resolution
+        type: choice
+        options: [hd, low-res, both]
+        required: true
+        default: hd
 
 permissions:
   contents: read
 
 env:
+  REQUESTED_RESOLUTION: ${{ inputs.resolution || 'hd' }}
   IMAGE: overv/openstreetmap-tile-server@sha256:b6a79da39b6d0758368f7c62d22e49dd3ec59e78b194a5ef9dee2723b1f3fa79
 
 jobs:
@@ -71,9 +78,9 @@ jobs:
         if: steps.coverage.outputs.archives == 'true'
         run: node --test test-worker.mjs
 
-      - name: Check the standalone Worker
+      - name: Check deployment and renewal for each resolution
         id: plan
-        timeout-minutes: 3
+        timeout-minutes: 5
         env: &cloudflare
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           WORKER_PREFIX: ${{ secrets.WORKER_PREFIX }}
@@ -120,6 +127,9 @@ jobs:
         if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.czech_republic_cache != ''
         with: {kind: extract, cache-key: "${{ steps.coverage.outputs.czech_republic_cache }}"}
       - uses: ./.github/actions/map-input
+        if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.estonia_cache != ''
+        with: {kind: extract, cache-key: "${{ steps.coverage.outputs.estonia_cache }}"}
+      - uses: ./.github/actions/map-input
         if: steps.plan.outputs.action == 'deploy' && steps.coverage.outputs.hungary_cache != ''
         with: {kind: extract, cache-key: "${{ steps.coverage.outputs.hungary_cache }}"}
       - uses: ./.github/actions/map-input
@@ -157,20 +167,28 @@ jobs:
         env:
           BBOX: ${{ steps.coverage.outputs.bbox }}
 
-      - name: Import map data and render retina tiles
+      - name: Import map data once and render selected resolutions
         if: steps.plan.outputs.action == 'deploy'
+        env:
+          RESOLUTIONS: ${{ steps.plan.outputs.resolutions }}
         run: bash render-container.sh
 
       - name: Verify PNG8 tiles
         if: steps.plan.outputs.action == 'deploy'
+        env:
+          RESOLUTIONS: ${{ steps.plan.outputs.resolutions }}
         run: |
-          find "$OUTPUT/tiles" -name '*.png' -print0 | xargs -0 pngcheck -q
-          python3 tiles.py package "$OUTPUT"
-          {
-            echo '```json'
-            cat "$OUTPUT/statistics.json"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          read -ra resolutions <<< "$RESOLUTIONS"
+          find "$OUTPUT" -name '*.png' -print0 | xargs -0 pngcheck -q
+          python3 tiles.py package "$OUTPUT" "${resolutions[@]}"
+          for resolution in "${resolutions[@]}"; do
+            {
+              echo "### $resolution"
+              echo '```json'
+              cat "$OUTPUT/$resolution/statistics.json"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
 
       - uses: actions/setup-node@v6
         if: steps.plan.outputs.action == 'deploy'
@@ -182,11 +200,11 @@ jobs:
         if: steps.plan.outputs.action == 'deploy'
         run: npm install --prefix "$RUNNER_TEMP/cloudflare" --no-audit --no-fund wrangler@4.174.0
 
-      - name: Publish verified retina tiles
-        timeout-minutes: ${{ steps.coverage.outputs.archives == 'true' && 45 || 10 }}
+      - name: Publish verified tiles
+        timeout-minutes: ${{ steps.coverage.outputs.archives == 'true' && 90 || 20 }}
         if: steps.plan.outputs.action == 'deploy'
         env: *cloudflare
-        run: python3 deploy.py publish
+        run: RESOLUTIONS="${{ steps.plan.outputs.resolutions }}" python3 deploy.py publish
 
   lowzoom:
     name: Deploy lowzoom

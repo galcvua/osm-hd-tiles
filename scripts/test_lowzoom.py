@@ -25,27 +25,22 @@ class LowZoomTest(unittest.TestCase):
                     for z, coords in area.items() for x, y in coords}
         self.assertEqual(assigned, {(z, x, y) for z, coords in self.coords.items() for x, y in coords})
         self.assertEqual({z: len(coords) for z, coords in self.coords.items()},
-                         {9: 66, 10: 167, 11: 1081, 12: 3089, 13: 10263})
+                         {9: 66, 10: 177, 11: 1462, 12: 4125, 13: 13159})
         self.assertLess(len(assigned), tiles.MAX_FILES)
         self.assertIsNone(self.config.get("sprite_min_zoom"))
 
-    def test_city_coverage_is_subtracted_before_merging_areas(self):
+    def test_low_zoom_includes_complete_city_rectangles(self):
+        for path in tiles.CITIES.glob("*.json"):
+            self.assertIn(path.stem, self.areas)
+        for slug, area in self.config["areas"].items():
+            for z in range(area["min_zoom"], self.config["max_zoom"] + 1):
+                self.assertEqual(lowzoom.rectangle(self.config | area, z), self.areas[slug][z])
         for slug in ("lviv", "stryi"):
             city = json.loads((tiles.CITIES / f"{slug}.json").read_text())
-            self.assertNotIn(lowzoom.xyz(city["land_point"], 13), self.coords[13])
+            self.assertIn(lowzoom.xyz(city["land_point"], 13), self.coords[13])
         self.assertIn(lowzoom.xyz((50.45, 30.52), 13), self.coords[13])
         self.assertIn(lowzoom.xyz((49.75, 23.95), 9), self.coords[9])
         self.assertNotIn(lowzoom.xyz((50.45, 30.52), 9), self.coords[9])
-        # One city has a dedicated Worker. Another needs the same XYZ.
-        area = {"min_zoom": 11, "north_west": [50.85, 30.5], "south_east": [50.7, 30.6]}
-        config = {"min_zoom": 11, "max_zoom": 11, "margin": 0, "areas": {
-            "first": dict(area, exclude=["city"]), "second": area,
-        }}
-        with TemporaryDirectory() as folder:
-            Path(folder, "city.json").write_text(json.dumps(dict(area, max_zoom=11, margin=0)))
-            areas, coords = lowzoom.plan(config, Path(folder))
-        self.assertEqual(set(areas), {"second"})
-        self.assertEqual(areas["second"][11], coords[11])
 
     def test_clip_boxes_cover_each_tile_and_its_label_buffer(self):
         coverage = lowzoom.coverage_geojson(self.areas, tiles.extent, tiles.extract_bbox)
@@ -68,7 +63,7 @@ class LowZoomTest(unittest.TestCase):
         for country, city, field in [
             ("moldova", "chisinau", "sources"), ("romania", "iasi", "sources"),
             ("slovakia", "uzhhorod", "neighbor_sources"), ("hungary", "budapest", "sources"),
-            ("lithuania", "vilnius", "sources"), ("czech-republic", "prague", "sources"),
+            ("estonia", "tallinn", "sources"), ("lithuania", "vilnius", "sources"), ("czech-republic", "prague", "sources"),
         ]:
             config = json.loads((tiles.CITIES / f"{city}.json").read_text())
             self.assertEqual(keys[country], tiles.shared_cache_keys(config, consumers, "2026-12")[field])
@@ -96,40 +91,50 @@ class LowZoomTest(unittest.TestCase):
             root.mkdir()
             (root / "render.json").write_text(json.dumps({"city": tiles.CITY}))
             with self.assertRaises(FileNotFoundError):
-                tiles.package(Path(folder))
+                tiles.package(Path(folder), 512)
 
     def test_shared_domains_and_quarterly_renewal(self):
         with (patch.object(deploy, "CITY", "lowzoom"),
               patch.object(deploy, "REFRESH_MONTHS", self.config["refresh_months"]),
               patch.dict(os.environ, TILE_ZONE_DEFAULT="a.example", TILE_ZONE_KHARKIV="b.example",
                          TILE_ZONE_INTERNATIONAL="c.example")):
-            self.assertEqual(set(deploy.tile_hosts()), {f"osmhd-lowzoom.{s}.example" for s in "abc"})
+            self.assertEqual(set(deploy.tile_hosts("hd")), {f"osmhd-lowzoom.{s}.example" for s in "abc"})
+            self.assertEqual(set(deploy.tile_hosts("low-res")), {f"osm-lowzoom.{s}.example" for s in "abc"})
             self.assertEqual(deploy.tile_expiry(deploy.datetime(2026, 12, 28)), "Fri, 05 Mar 2027 00:00:00 GMT")
             with patch.dict(os.environ, TILE_ZONE_DEFAULT="b.example"):
                 with self.assertRaisesRegex(ValueError, "distinct"):
-                    deploy.tile_hosts()
+                    deploy.tile_hosts("hd")
 
-    def test_publish_attaches_three_custom_domains_to_one_worker(self):
+    def test_publish_isolates_both_workers_with_three_domains_each(self):
         with (TemporaryDirectory() as folder, patch.object(deploy, "CITY", "lowzoom"),
-              patch.object(deploy, "NAME", "test-lowzoom"),
-              patch.dict(os.environ, RUNNER_TEMP=folder, OUTPUT=folder, TILE_ZONE_DEFAULT="a.example",
+              patch.dict(os.environ, RUNNER_TEMP=folder, OUTPUT=folder, WORKER_PREFIX="test", TILE_ZONE_DEFAULT="a.example",
                          TILE_ZONE_KHARKIV="b.example", TILE_ZONE_INTERNATIONAL="c.example"),
-              patch.object(deploy, "prepare_assets"), patch.object(deploy, "summary"),
+              patch.object(deploy, "PNG_COUNT", 1), patch.object(deploy, "summary"),
               patch.object(deploy.subprocess, "run") as wrangler,
               patch.object(deploy, "custom_domain", return_value={"enabled": True, "previews_enabled": False}) as domain,
               patch.object(deploy, "cloudflare", return_value={"enabled": False, "previews_enabled": False}),
               patch.object(deploy, "active_version", return_value="v1")):
-            Path(folder, "wrangler-upload.ndjson").write_text(json.dumps({
-                "type": "deploy", "worker_name": "test-lowzoom", "version_id": "v1",
-            }))
-            deploy.publish()
-            wrangler.assert_called_once()
-            config = json.loads(Path(folder, "wrangler.json").read_text())
-            self.assertEqual(config["name"], "test-lowzoom")
-            self.assertFalse(config["workers_dev"])
-            self.assertFalse(config["preview_urls"])
-            self.assertEqual(config["routes"], [
-                {"pattern": host, "custom_domain": True, "enabled": True, "previews_enabled": False}
-                for host in deploy.tile_hosts()
-            ])
-            self.assertCountEqual([call.args[0] for call in domain.call_args_list], deploy.tile_hosts())
+            for resolution, size, name in (("hd", 512, "test-lowzoom"), ("low-res", 256, "test-sd-lowzoom")):
+                root = Path(folder, resolution)
+                (root / "tiles").mkdir(parents=True)
+                (root / "tiles/sample.png").touch()
+                (root / "statistics.json").write_text(json.dumps({
+                    "city": "lowzoom", "tile_size": size, "asset_count": 1,
+                }))
+                (root / "wrangler-upload.ndjson").write_text(json.dumps({
+                    "type": "deploy", "worker_name": name, "version_id": "v1",
+                }))
+                deploy.publish(resolution)
+                config = json.loads((root / "wrangler.json").read_text())
+                self.assertEqual(config["name"], name)
+                self.assertEqual(config["assets"]["directory"], str((root / "public").resolve()))
+                self.assertTrue((root / "public/tiles/sample.png").is_file())
+                self.assertFalse(config["workers_dev"])
+                self.assertFalse(config["preview_urls"])
+                self.assertEqual(config["routes"], [
+                    {"pattern": host, "custom_domain": True, "enabled": True, "previews_enabled": False}
+                    for host in deploy.tile_hosts(resolution)
+                ])
+                self.assertCountEqual([call.args[0] for call in domain.call_args_list], deploy.tile_hosts(resolution))
+                domain.reset_mock()
+            self.assertEqual(wrangler.call_count, 2)

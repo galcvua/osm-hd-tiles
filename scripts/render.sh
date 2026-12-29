@@ -16,7 +16,7 @@ cd /data/style
 find symbols -type f -name '*.svg' -exec sed -i \
     -e 's/ enable-background="[^"]*"//g' -e 's/;enable-background:accumulate//g' {} +
 
-mkdir -p /output/tiles
-chown -R renderer /output/tiles
-sudo -u renderer env CITY="$CITY" python3 "$(dirname "$0")/tiles.py" render /output
-chown -R "$1" /output/tiles
+read -ra selected <<< "$RESOLUTIONS"
+chown renderer /output
+sudo -u renderer env CITY="$CITY" python3 "$(dirname "$0")/tiles.py" render /output "${selected[@]}"
+chown -R "$1" /output

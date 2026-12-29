@@ -54,18 +54,41 @@ class ZoneTest(unittest.TestCase):
 
     def test_route_uses_city_and_selected_suffix(self):
         with patch.dict(os.environ, TILE_ZONE_INTERNATIONAL="maps.example.org"):
-            self.assertEqual(deploy.tile_hosts(), ["osmhd-chisinau.maps.example.org"])
+            self.assertEqual(deploy.tile_hosts("hd"), ["osmhd-chisinau.maps.example.org"])
+            self.assertEqual(deploy.tile_hosts("low-res"), ["osm-chisinau.maps.example.org"])
 
     def test_invalid_suffix_fails_before_contacting_cloudflare(self):
         for suffix in ("", "https://example.org", "example.org/tiles", ".example.org", "example..org"):
             with (self.subTest(suffix=suffix), patch.dict(os.environ, TILE_ZONE_INTERNATIONAL=suffix),
                   patch.object(deploy, "cloudflare") as api):
                 with self.assertRaisesRegex(ValueError, "TILE_ZONE_INTERNATIONAL"):
-                    deploy.tile_hosts()
+                    deploy.tile_hosts("hd")
                 api.assert_not_called()
 
 
 class DeploymentTest(unittest.TestCase):
+    def test_resolution_selection(self):
+        for city in ("lowzoom", "chisinau", "lviv-region"):
+            with patch.object(deploy, "CITY", city), patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
+                for choice in ("hd", "low-res", "both"):
+                    os.environ["REQUESTED_RESOLUTION"] = choice
+                    self.assertEqual(deploy.requested_resolutions(), ["hd", "low-res"] if choice == "both" else [choice])
+                os.environ["GITHUB_EVENT_NAME"] = "schedule"
+                self.assertEqual(deploy.requested_resolutions(), ["hd", "low-res"] if city == "lowzoom" else ["hd"])
+
+    def test_lowzoom_retry_only_renders_the_outdated_resolution(self):
+        with (TemporaryDirectory() as directory, patch.object(deploy, "CITY", "lowzoom"),
+              patch.dict(os.environ, TILE_ZONE_DEFAULT="a.example", TILE_ZONE_KHARKIV="b.example",
+                         TILE_ZONE_INTERNATIONAL="c.example", WORKER_PREFIX="test",
+                         GITHUB_EVENT_NAME="schedule", GITHUB_OUTPUT=f"{directory}/output"),
+              patch.object(deploy, "custom_domain", return_value={"enabled": True}),
+              patch.object(deploy, "active_version", return_value="v1") as version,
+              patch.object(deploy, "current_version", side_effect=[True, False]),
+              patch.object(deploy, "check_routes"), patch.object(deploy, "summary")):
+            deploy.plan()
+            self.assertEqual(version.call_args_list, [call("test-lowzoom"), call("test-sd-lowzoom")])
+            self.assertEqual(Path(directory, "output").read_text(), "action=deploy\nresolutions=low-res\n")
+
     def test_only_scheduled_runs_skip_current_workers(self):
         for event, current, action in (
             ("workflow_dispatch", True, "deploy"),
@@ -73,14 +96,16 @@ class DeploymentTest(unittest.TestCase):
             ("schedule", True, "skip"),
         ):
             with (self.subTest(event=event, current=current), TemporaryDirectory() as directory,
-                  patch.dict(os.environ, TILE_ZONE_INTERNATIONAL="maps.example.org", GITHUB_EVENT_NAME=event, GITHUB_OUTPUT=f"{directory}/output"),
+                  patch.dict(os.environ, TILE_ZONE_INTERNATIONAL="maps.example.org", GITHUB_EVENT_NAME=event,
+                             WORKER_PREFIX="test", REQUESTED_RESOLUTION="hd", GITHUB_OUTPUT=f"{directory}/output"),
                   patch.object(deploy, "custom_domain", return_value={"enabled": True}),
                   patch.object(deploy, "active_version", return_value="v1"),
                   patch.object(deploy, "current_version", return_value=current) as check_age,
                   patch.object(deploy, "check_routes") as check_routes,
                   patch.object(deploy, "summary")):
                 deploy.plan()
-                self.assertEqual(Path(directory, "output").read_text(), f"action={action}\n")
+                expected = "hd" if action == "deploy" else ""
+                self.assertEqual(Path(directory, "output").read_text(), f"action={action}\nresolutions={expected}\n")
                 self.assertEqual(check_age.called, event == "schedule")
                 self.assertEqual(check_routes.called, action == "skip")
 
@@ -139,6 +164,26 @@ class CityTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Reduce coverage"):
                 chisinau.check_config()
 
+    def test_both_resolutions_share_water_import_and_geographic_extent(self):
+        mapnik = Mock()
+        mapnik.Image.return_value.view.return_value.is_solid.return_value = False
+        with (TemporaryDirectory() as directory, patch.dict(sys.modules, mapnik=mapnik),
+              patch.object(chisinau, "SEA_POINTS", [[1, 2]]), patch.object(chisinau, "import_ocean") as ocean,
+              patch.object(chisinau, "load_style", return_value="<Map/>"),
+              patch.object(chisinau, "ZOOMS", range(12, 13)),
+              patch.object(chisinau, "coverage", return_value=(1200, 688, 1200, 688))):
+            output = Path(directory)
+            chisinau.render_all(output, ["hd", "low-res"])
+            ocean.assert_called_once()
+            self.assertEqual(mapnik.Map.call_args_list, [call(2560, 2560), call(1280, 1280)])
+            self.assertEqual(mapnik.Box2d.call_args_list, [call(*chisinau.extent(12, 1200, 688))] * 2)
+            self.assertEqual([args.args[2] for args in mapnik.render.call_args_list], [2, 1])
+            view = mapnik.Image.return_value.view
+            self.assertEqual(view.call_args_list, [call(256, 256, 512, 512), call(128, 128, 256, 256)])
+            self.assertEqual(view.return_value.save.call_args_list, [
+                call(str(output / res / "tiles/12/1200/688.png"), "png8") for res in ("hd", "low-res")
+            ])
+
     def test_sprite_crops_use_the_requested_zoom_and_skip_the_buffer(self):
         mapnik = Mock()
         with (TemporaryDirectory() as directory, patch.dict(sys.modules, mapnik=mapnik),
@@ -147,7 +192,7 @@ class CityTest(unittest.TestCase):
               patch.object(chisinau, "coverage", return_value=(76000, 46080, 76003, 46083))):
             output = Path(directory)
             (output / "tiles").mkdir()
-            chisinau.render(output)
+            chisinau.render(output, 512)
             mapnik.Box2d.assert_called_once_with(*chisinau.extent(17, 76000, 46080))
             view = mapnik.Image.return_value.view
             self.assertEqual(view.call_args_list, [
@@ -159,18 +204,20 @@ class CityTest(unittest.TestCase):
             ])
 
     def test_package_rejects_a_single_tile_at_sprite_zoom(self):
-        with (TemporaryDirectory() as directory, patch.object(chisinau, "ZOOMS", range(17, 18)),
-              patch.object(chisinau, "coverage", return_value=(76000, 46080, 76001, 46081))):
-            output = Path(directory)
-            root = output / "tiles"
-            path = root / "17" / "38000" / "23040.png"
-            path.parent.mkdir(parents=True)
-            (root / "render.json").write_text('{"city": "chisinau"}')
-            path.write_bytes(chisinau.png_header(15) + bytes((8, 3)))
-            with self.assertRaisesRegex(ValueError, "1024x1024"):
-                chisinau.package(output)
-            path.write_bytes(chisinau.png_header(17) + bytes((8, 3)))
-            chisinau.package(output)
+        for size in (256, 512):
+            with (self.subTest(size=size), TemporaryDirectory() as directory,
+                  patch.object(chisinau, "ZOOMS", range(17, 18)),
+                  patch.object(chisinau, "coverage", return_value=(76000, 46080, 76001, 46081))):
+                output = Path(directory)
+                root = output / "tiles"
+                path = root / "17" / "38000" / "23040.png"
+                path.parent.mkdir(parents=True)
+                (root / "render.json").write_text('{"city": "chisinau"}')
+                path.write_bytes(chisinau.png_header(15, size) + bytes((8, 3)))
+                with self.assertRaisesRegex(ValueError, f"{size * 2}x{size * 2}"):
+                    chisinau.package(output, size)
+                path.write_bytes(chisinau.png_header(17, size) + bytes((8, 3)))
+                chisinau.package(output, size)
 
     def test_package_requires_indexed_tiles_including_small_palettes(self):
         # Only the PNG header is inspected here. The workflow runs pngcheck separately.
@@ -180,14 +227,14 @@ class CityTest(unittest.TestCase):
             paths = [root / "10" / str(x) / f"{y}.png" for x, y in chisinau.asset_coordinates(10)]
             for path, depth in zip(paths, (1, 2, 4, 8), strict=True):
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(chisinau.png_header(10) + bytes((depth, 3)))
+                path.write_bytes(chisinau.png_header(10, 512) + bytes((depth, 3)))
             (root / "render.json").write_text('{"city": "chisinau"}')
-            paths[-1].write_bytes(chisinau.png_header(10) + bytes((8, 6)))
+            paths[-1].write_bytes(chisinau.png_header(10, 512) + bytes((8, 6)))
             with self.assertRaisesRegex(ValueError, "indexed"):
-                chisinau.package(output)
+                chisinau.package(output, 512)
 
-            paths[-1].write_bytes(chisinau.png_header(10) + bytes((8, 3)))
-            chisinau.package(output)
+            paths[-1].write_bytes(chisinau.png_header(10, 512) + bytes((8, 3)))
+            chisinau.package(output, 512)
             self.assertTrue((output / "statistics.json").is_file())
 
     def test_chisinau_keeps_higher_zoom_margins_in_the_import(self):
